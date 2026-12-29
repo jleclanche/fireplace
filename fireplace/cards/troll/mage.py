@@ -1,6 +1,5 @@
 from ..utils import *
 
-
 ##
 # Minions
 
@@ -18,17 +17,21 @@ class TRL_315:
     """Pyromaniac"""
 
     # Whenever your Hero Power_kills a minion, draw a card.
-    events = Activate(CONTROLLER, FRIENDLY_HERO_POWER).after(
-        Dead(Activate.TARGET) & Draw(CONTROLLER)
+    events = Death(MINION).on(
+        lambda self, minion: (
+            Draw(CONTROLLER)
+            if minion.destroyed_source is self.controller.hero.power
+            else None
+        )
     )
 
 
-class TRL_316(ThresholdUtils):
+class TRL_316(metaclass=ThresholdUtils):
     """Jan'alai, the Dragonhawk"""
 
     # [x]<b>Battlecry:</b> If your Hero Power dealt 8 damage this game, summon Ragnaros the
     # Firelord.@ <i>({0} left!)</i>@ <i>(Ready!)</i>
-    play = ThresholdUtils.powered_up & Summon(CONTROLLER, "TRL_316t")
+    play = Summon(CONTROLLER, "TRL_316t")
 
 
 class TRL_316t:
@@ -55,7 +58,7 @@ class TRL_319:
 
 
 class TRL_319e:
-    events = Activate(CONTROLLER, FRIENDLY_HERO_POWER).on(
+    events = Activate(FRIENDLY_HERO_POWER).on(
         PlayHeroPower(FRIENDLY_HERO_POWER, ADJACENT(Activate.TARGET))
     )
 
@@ -69,7 +72,7 @@ class TRL_390:
 
 class TRL_390e:
     update = Refresh(CONTROLLER, {GameTag.HEROPOWER_DAMAGE: 2})
-    events = Activate(CONTROLLER, FRIENDLY_HERO_POWER).after(Destroy(SELF))
+    events = Activate(FRIENDLY_HERO_POWER).after(Destroy(SELF))
 
 
 ##
@@ -96,7 +99,10 @@ class TRL_313:
         PlayReq.REQ_TARGET_TO_PLAY: 0,
         PlayReq.REQ_MINION_TARGET: 0,
     }
-    cost_mod = ELEMENTAL_PLAYED_LAST_TURN & -1
+
+    class Hand:
+        update = ELEMENTAL_PLAYED_LAST_TURN & Refresh(SELF, {GameTag.COST: SET(1)})
+
     play = Hit(TARGET, 4)
 
 

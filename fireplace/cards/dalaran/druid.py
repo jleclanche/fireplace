@@ -1,6 +1,5 @@
 from ..utils import *
 
-
 ##
 # Minions
 
@@ -33,7 +32,9 @@ class DAL_357:
 class DAL_357t:
     tags = {GameTag.DORMANT: True}
     progress_total = 5
-    dormant_events = Heal().on(AddProgress(SELF, Heal.TARGET, Heal.AMOUNT))
+    dormant_events = Heal(source=FRIENDLY).on(
+        AddProgress(SELF, Heal.TARGET, Heal.AMOUNT)
+    )
     reward = Morph(SELF, "DAL_357")
 
 
@@ -46,12 +47,12 @@ class DAL_732:
     )
 
 
-class DAL_799(ThresholdUtils):
+class DAL_799(metaclass=ThresholdUtils):
     """Crystal Stag"""
 
     # <b>Rush</b>. <b>Battlecry:</b> If you've restored 5 Health this game, summon a copy
     # of this.@ <i>({0} left!)</i>@ <i>(Ready!)</i>
-    play = ThresholdUtils.powered_up & Summon(CONTROLLER, ExactCopy(SELF))
+    play = Summon(CONTROLLER, ExactCopy(SELF))
 
 
 ##

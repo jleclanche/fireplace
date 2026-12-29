@@ -1,6 +1,7 @@
+import copy
+
 from ...cards import get_script_definition
 from ..utils import *
-
 
 ##
 # Minions
@@ -34,15 +35,15 @@ class ICC_243:
 class ICC_415:
     """Stitched Tracker"""
 
-    play = GenericChoice(
+    play = Choice(
         CONTROLLER, Copy(RANDOM(DeDuplicate(FRIENDLY_DECK + MINION)) * 3)
-    )
+    ).then(Give(CONTROLLER, Choice.CARD))
 
 
 class ICC_825:
     """Abominable Bowman"""
 
-    deathrattle = Summon(CONTROLLER, Copy(FRIENDLY + KILLED + BEAST))
+    deathrattle = Summon(CONTROLLER, Copy(RANDOM(FRIENDLY + KILLED + BEAST)))
 
 
 ##
@@ -96,7 +97,9 @@ class ICC_828p:
 
         def do(self, source, player):
             beast_ids = RandomBeast(
-                card_class=[CardClass.HUNTER, CardClass.NEUTRAL], cost=range(0, 6)
+                card_class=[CardClass.HUNTER, CardClass.NEUTRAL],
+                cost=range(0, 6),
+                is_standard=None,
             ).find_cards(source)
             self.first_ids = []
             self.second_ids = []
@@ -129,6 +132,8 @@ class ICC_828p:
             def create_custom_card(zombeast):
                 zombeast.tags[GameTag.CARDTEXT_ENTITY_0] = card2.description
                 zombeast.tags[GameTag.CARDTEXT_ENTITY_1] = card1.description
+                # Its own data: the CardXML of ICC_828t is shared by every game.
+                zombeast.data = copy.copy(zombeast.data)
                 zombeast.data.scripts = card1.data.scripts
 
                 for k in zombeast.silenceable_attributes:
@@ -156,7 +161,7 @@ class ICC_828p:
                 elif len(self.choosed_cards) == 2:
                     self.player.choice = None
                     self.done()
-                    self.trigger_choice_callback()
+                    self.trigger_choice_callback(self.choosed_cards)
 
     requirements = {
         PlayReq.REQ_HAND_NOT_FULL: 0,

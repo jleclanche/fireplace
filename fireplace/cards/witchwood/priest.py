@@ -1,6 +1,5 @@
 from ..utils import *
 
-
 ##
 # Minions
 
@@ -23,12 +22,7 @@ class GIL_142:
 class GIL_142e:
     class Hand:
         events = OWN_TURN_BEGIN.on(
-            Find(ENEMY_HAND)
-            & (
-                Morph(OWNER, ExactCopy(RANDOM(ENEMY_HAND))).then(
-                    Buff(Morph.CARD, "GIL_142e")
-                )
-            )
+            Find(ENEMY_HAND) & Morph(OWNER, ExactCopy(RANDOM(ENEMY_HAND)))
         )
 
     events = REMOVED_IN_PLAY
@@ -76,9 +70,7 @@ class GIL_837:
 
 class GIL_837e:
     def apply(self, target):
-        self._xhealth = target.health * 2
-
-    max_health = lambda self, _: self._xhealth
+        self._max_health = target.health
 
 
 class GIL_840:

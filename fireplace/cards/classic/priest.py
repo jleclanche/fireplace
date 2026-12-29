@@ -1,6 +1,5 @@
 from ..utils import *
 
-
 ##
 # Minions
 
@@ -132,7 +131,7 @@ class CS2_004:
     """Power Word: Shield"""
 
     requirements = {PlayReq.REQ_MINION_TARGET: 0, PlayReq.REQ_TARGET_TO_PLAY: 0}
-    play = Buff(TARGET, "CS2_004e")
+    play = Buff(TARGET, "CS2_004e"), Draw(CONTROLLER)
 
 
 CS2_004e = buff(health=2)
@@ -280,14 +279,8 @@ class EX1_624:
 class EX1_625:
     """Shadowform"""
 
-    play = Switch(
-        FRIENDLY_HERO_POWER,
-        {
-            "EX1_625t": Summon(CONTROLLER, "EX1_625t2"),
-            "EX1_625t2": (),
-            None: Summon(CONTROLLER, "EX1_625t"),
-        },
-    )
+    # Your Hero Power becomes 'Deal 2 damage.'
+    play = Summon(CONTROLLER, "EX1_625t")
 
 
 class EX1_625t:

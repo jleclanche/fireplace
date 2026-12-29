@@ -1,6 +1,5 @@
 from ..utils import *
 
-
 ##
 # Minions
 
@@ -93,7 +92,10 @@ class DS1_183:
 class DS1_184:
     """Tracking"""
 
-    play = GenericChoice(CONTROLLER, FRIENDLY_DECK[-3:])
+    # <b>Discover</b> a card from your deck.
+    play = Choice(CONTROLLER, RANDOM(DeDuplicate(SHUFFLE(FRIENDLY_DECK))) * 3).then(
+        ForceDraw(Choice.CARD)
+    )
 
 
 class DS1_185:

@@ -4,13 +4,16 @@ from utils import *
 
 from fireplace import cards
 
-
-VERSION = "17.6.0.53261"
+VERSION = "25.6.2.170126"
 WIKI_HOST = "https://hearthstone.wiki.gg/wiki"
 
 CARD_SET_NAME = {
+    CardSet.INVALID: "Invalid",
     CardSet.BASIC: "Basic",
     CardSet.EXPERT1: "Classic",
+    CardSet.CORE: "Core",
+    CardSet.LEGACY: "Legacy",
+    CardSet.VANILLA: "Vanilla",
     CardSet.HOF: "Hall of Fame",
     CardSet.NAXX: "Curse of Naxxramas",
     CardSet.GVG: "Goblins vs Gnomes",
@@ -36,6 +39,22 @@ CARD_SET_NAME = {
     CardSet.YEAR_OF_THE_DRAGON: "Galakrond's Awakening",
     CardSet.SCHOLOMANCE: "Scholomance Academy",
     CardSet.DEMON_HUNTER_INITIATE: "Demon Hunter Initiate",
+    CardSet.DARKMOON_FAIRE: "Madness at the Darkmoon Faire",
+    CardSet.THE_BARRENS: "Forged in the Barrens",
+    CardSet.STORMWIND: "United in Stormwind",
+    CardSet.LETTUCE: "Mercenaries",
+    CardSet.ALTERAC_VALLEY: "Fractured in Alterac Valley",
+    CardSet.THE_SUNKEN_CITY: "Voyage to the Sunken City",
+    CardSet.REVENDRETH: "Murder at Castle Nathria",
+    CardSet.ISLAND_VACATION: "Perils in Paradise",
+    CardSet.SPACE: "Great Dark Beyond",
+    CardSet.EMERALD_DREAM: "Into the Emerald Dream",
+    CardSet.THE_LOST_CITY: "The Shrouded City",
+    CardSet.TIME_TRAVEL: "Across the Timeways",
+    CardSet.CORE_HIDDEN: "Core Hidden",
+    CardSet.RETURN_OF_THE_LICH_KING: "March of the Lich King",
+    CardSet.BATTLE_OF_THE_BANDS: "Festival of Legends",
+    CardSet.PATH_OF_ARTHAS: "Path of Arthas",
 }
 
 

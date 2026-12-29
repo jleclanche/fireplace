@@ -1,6 +1,5 @@
 from ..utils import *
 
-
 ##
 # Minions
 
@@ -105,7 +104,8 @@ class CFM_715(JadeGolemUtils):
 class CFM_809:
     """Tanaris Hogchopper"""
 
-    play = Find(ENEMY_HAND) | GiveCharge(SELF)
+    powered_up = -Find(ENEMY_HAND)
+    play = powered_up & GiveCharge(SELF)
 
 
 class CFM_851:

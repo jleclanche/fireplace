@@ -1,6 +1,5 @@
 from ..utils import *
 
-
 ##
 # Minions
 
@@ -78,8 +77,8 @@ class LOE_020:
     """Desert Camel"""
 
     play = (
-        Summon(CONTROLLER, RANDOM(FRIENDLY_DECK + (COST == 1))),
-        Summon(OPPONENT, RANDOM(ENEMY_DECK + (COST == 1))),
+        Summon(CONTROLLER, RANDOM(FRIENDLY_DECK + MINION + (COST == 1))),
+        Summon(OPPONENT, RANDOM(ENEMY_DECK + MINION + (COST == 1))),
     )
 
 
@@ -152,7 +151,7 @@ LOE_061e = buff(+3, +3)
 class LOE_073:
     """Fossilized Devilsaur"""
 
-    powered_up = Find(FRIENDLY_MINIONS + BEAST)
+    powered_up = Find(FRIENDLY_MINIONS + BEAST - SELF)
     play = powered_up & Taunt(SELF)
 
 
@@ -252,7 +251,6 @@ class LOE_110t:
     """Ancient Curse"""
 
     play = Hit(FRIENDLY_HERO, 7)
-    draw = CAST_WHEN_DRAWN
 
 
 class LOE_116:
@@ -371,7 +369,7 @@ class LOE_115b:
 class LOE_021:
     """Dart Trap"""
 
-    secret = Activate(OPPONENT, HERO_POWER).on(
+    secret = Activate(ENEMY_HERO_POWER).after(
         Reveal(SELF), Hit(RANDOM_ENEMY_CHARACTER, 5)
     )
 

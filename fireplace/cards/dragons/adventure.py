@@ -1,6 +1,5 @@
 from ..utils import *
 
-
 ##
 # Druid
 
@@ -75,6 +74,13 @@ YOD_005e = buff(+2, +2)
 # Mage
 
 
+class YOD_008:
+    """Arcane Amplifier"""
+
+    # Your Hero Power deals 2 extra damage.
+    tags = {GameTag.HEROPOWER_DAMAGE: 2}
+
+
 class YOD_007:
     """Animated Avalanche"""
 
@@ -143,7 +149,7 @@ class YOD_014:
         PlayReq.REQ_TARGET_IF_AVAILABLE: 0,
         PlayReq.REQ_MINION_TARGET: 0,
     }
-    play = Hit(TARGET, ATK(SELF))
+    play = Hit(TARGET, ATK(TARGET))
 
 
 class YOD_015:
@@ -166,6 +172,7 @@ class YOD_016:
     """Skyvateer"""
 
     # <b>Stealth</b> <b>Deathrattle:</b> Draw a card.
+    tags = {GameTag.DEATHRATTLE: True}
     deathrattle = Draw(CONTROLLER)
 
 
@@ -258,7 +265,7 @@ class YOD_027e:
     events = REMOVED_IN_PLAY
 
     class Hand:
-        events = OWN_TURN_END.on(Destroy(OWNER))
+        events = EndTurn(OPPONENT).on(Destroy(OWNER))
 
 
 class YOD_025:
@@ -308,7 +315,7 @@ class YOD_029:
     """Hailbringer"""
 
     # [x]<b>Battlecry:</b> Summon two 1/1 Ice Shards that <b>Freeze</b>.
-    play = Summon(CONTROLLER, "YOD_029t") * 2
+    play = SummonBothSides(CONTROLLER, "YOD_029t") * 2
 
 
 class YOD_029t:

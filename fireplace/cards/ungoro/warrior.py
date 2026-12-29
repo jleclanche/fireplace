@@ -1,6 +1,5 @@
 from ..utils import *
 
-
 ##
 # Minions
 
@@ -61,7 +60,7 @@ class UNG_927:
     play = Summon(CONTROLLER, ExactCopy(FRIENDLY_MINIONS + DAMAGED))
 
 
-class UNG_934:
+class UNG_934(QuestRewardProtect):
     """Fire Plume's Heart"""
 
     progress_total = 7
@@ -92,8 +91,6 @@ class UNG_929:
 
 class UNG_929e:
     class Hand:
-        events = OWN_TURN_BEGIN.on(
-            Morph(OWNER, RandomWeapon()).then(Buff(Morph.CARD, "UNG_929e"))
-        )
+        events = OWN_TURN_BEGIN.on(Morph(OWNER, RandomWeapon()))
 
     events = REMOVED_IN_PLAY

@@ -1,6 +1,5 @@
 from ..utils import *
 
-
 ##
 # Minions
 
@@ -48,15 +47,16 @@ class BT_136t:
 
     # <b>Taunt</b> <b>Choose One -</b> Summon a 9/9 Fungal Giant with
     # <b>Taunt</b>; or <b>Rush</b>.
+    tags = {GameTag.TAUNT: True}
     choose = ("BT_136ta", "BT_136tb")
     play = ChooseBoth(CONTROLLER) & Summon(CONTROLLER, "BT_136tt3")
 
 
 class BT_136ta:
-    play = Summon(CONTROLLER, "BT_136tt1")
+    play = Summon(CONTROLLER, "BT_136tt")
 
 
-class BT_136ta:
+class BT_136tb:
     play = Summon(CONTROLLER, "BT_136tt2")
 
 
@@ -107,7 +107,7 @@ class BT_132:
         update = (MANA(CONTROLLER) >= 7) & Refresh(SELF, {GameTag.COST: SET(0)})
 
 
-BT_132e = buff(atk=1, health=3, taunt=True)
+BT_132e = buff(+1, +3, taunt=True)
 
 
 class BT_134:

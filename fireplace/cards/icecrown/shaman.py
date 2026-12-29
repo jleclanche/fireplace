@@ -1,6 +1,5 @@
 from ..utils import *
 
-
 ##
 # Minions
 
@@ -30,9 +29,9 @@ class ICC_090:
 class ICC_289:
     """Moorabi"""
 
-    events = SetTags(ALL_MINIONS - SELF, (GameTag.FROZEN,)).after(
-        Give(CONTROLLER, Copy(SetTags.TARGET))
-    )
+    events = SetTags(
+        ALL_MINIONS - SELF, lambda tag: tag.get(GameTag.FROZEN, False)
+    ).after(Give(CONTROLLER, Copy(SetTags.TARGET)))
 
 
 ##
@@ -59,7 +58,7 @@ class ICC_078:
         PlayReq.REQ_TARGET_TO_PLAY: 0,
         PlayReq.REQ_MINION_TARGET: 0,
     }
-    play = Hit(TARGET, 3), Freeze(TARGET_ADJACENT)
+    play = Freeze(TARGET), Hit(TARGET_ADJACENT, 3)
 
 
 class ICC_089:

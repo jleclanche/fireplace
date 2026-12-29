@@ -32,28 +32,35 @@ def single_card(card):
     return str
 
 
+def card_id_prefix(card_id_prefix):
+    for card_id in cards.db:
+        if card_id.startswith(card_id_prefix):
+            card = cards.db[card_id]
+            print(single_card(card), end="")
+    return
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument(
         "--card_set",
         dest="card_set",
         type=int,
-        default=CardSet.BLACK_TEMPLE,
+        default=CardSet.BATTLE_OF_THE_BANDS,
         help="Generate cards of card set",
     )
     p.add_argument("--card_id", dest="card_id", help="Generate single card")
     p.add_argument(
         "--output_dir",
         dest="output_dir",
-        default="./fireplace/cards/outlands",
+        default="./fireplace/cards/festival_of_legends",
         help="Generate code output dir",
     )
     args = p.parse_args(sys.argv[1:])
     cards.db.initialize()
 
     if args.card_id:
-        card = cards.db[args.card_id]
-        print(single_card(card))
+        card_id_prefix(args.card_id)
         return
 
     os.makedirs(args.output_dir, exist_ok=True)
@@ -69,6 +76,7 @@ def main():
         out.write("from .shaman import *\n")
         out.write("from .warlock import *\n")
         out.write("from .warrior import *\n")
+        out.write("from .deathknight import *\n")
         out.write("from .neutral_common import *\n")
         out.write("from .neutral_rare import *\n")
         out.write("from .neutral_epic import *\n")
@@ -85,6 +93,7 @@ def main():
         {"card_class": CardClass.SHAMAN},
         {"card_class": CardClass.WARLOCK},
         {"card_class": CardClass.WARRIOR},
+        {"card_class": CardClass.DEATHKNIGHT},
         {"card_class": CardClass.NEUTRAL, "rarity": Rarity.COMMON},
         {"card_class": CardClass.NEUTRAL, "rarity": Rarity.RARE},
         {"card_class": CardClass.NEUTRAL, "rarity": Rarity.EPIC},
@@ -113,6 +122,7 @@ def main():
             CardType.SPELL,
             CardType.WEAPON,
             CardType.HERO,
+            CardType.LOCATION,
         ]:
             tmp_cards = []
             for id in cards.filter(
@@ -124,6 +134,8 @@ def main():
             ):
                 card = cards.db[id]
                 implemented = check_implemented(card)
+                if card.classes[0] != card_class:
+                    continue
                 if not implemented:
                     tmp_cards.append(card)
             if len(tmp_cards) > 0:

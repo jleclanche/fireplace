@@ -9,7 +9,6 @@ from fireplace.logging import log
 from fireplace.player import Player
 from fireplace.utils import random_draft
 
-
 # Token minions
 ANIMATED_STATUE = "LOEA04_27"
 GOLDSHIRE_FOOTMAN = "CS1_042"
@@ -56,12 +55,43 @@ BLACKLIST = (
     "KAR_205",  # Silverware Golem
     "UNG_836",  # Clutchmother Zavas
     "TRL_252",  # High Priestess Jeklik
+    "CORE_TRL_252",
     "DRG_056",  # Parachute Brigand
     "DAL_185",  # Aranasi Broodmother
     "OG_123",  # Shifter Zerus
     "UNG_929",  # Molten Blade
     "LOOT_104",  #  Shifting Scroll
     "DRG_096",  # Bandersmosh
+    "BT_300",  # Hand of Gul'dan
+    "SCH_147",  # Boneweb Egg
+    "DMF_254",  # C'Thun, the Shattered
+    "SW_306",  # Encumbered Pack Mule
+    # Colossal
+    "TSC_219",
+    "TSC_026",
+    "TSC_950",
+    "TSC_029",
+    "TID_711",
+    "TID_712",
+    "TSC_030",
+    "TSC_216",
+    "TSC_937",
+    "TSC_639",
+    "TSC_962",
+    "TSC_660",
+    "REV_018",  # Prince Renathal
+    "SW_448",
+    "SW_050",
+    "BAR_034",
+    "BAR_044",
+    "BAR_305",
+    "BAR_314",
+    "BAR_319",
+    "BAR_536",
+    "BAR_842",
+    "BAR_880",
+    "BAR_891",
+    "BAR_914",
 )
 
 _draftcache = {}
@@ -118,18 +148,42 @@ def prepare_game(*args, **kwargs):
     return game
 
 
-def prepare_empty_game(class1=None, class2=None, game_class=BaseTestGame):
+def prepare_empty_game(
+    class1=None, class2=None, game_class=BaseTestGame, *, is_standard=True
+):
     log.info("Initializing a new game with empty decks")
     if class1 is None:
         class1 = _random_class()
     if class2 is None:
         class2 = _random_class()
-    player1 = Player("Player1", [], class1.default_hero)
+    player1 = Player("Player1", [], class1.default_hero, is_standard=is_standard)
     player1.cant_fatigue = True
-    player2 = Player("Player2", [], class2.default_hero)
+    player2 = Player("Player2", [], class2.default_hero, is_standard=is_standard)
     player2.cant_fatigue = True
     game = game_class(players=(player1, player2))
     game.start()
     _empty_mulligan(game)
 
     return game
+
+
+def mock_helper(cls: object, method: str, fake_mothod: Callable):
+    real_mothod = getattr(cls, method)
+    try:
+        setattr(cls, method, fake_mothod)
+        yield
+    finally:
+        setattr(cls, method, real_mothod)
+
+
+@contextmanager
+def mock(cls: object, return_value):
+    if not isinstance(cls, type):
+        cls = type(cls())
+    fake_method = return_value if callable(return_value) else lambda *_: return_value
+    if issubclass(cls, LazyValue):
+        yield from mock_helper(cls, "evaluate", fake_method)
+    elif issubclass(cls, Selector):
+        if not isinstance(return_value, (list, tuple, set)):
+            return_value = [return_value]
+        yield from mock_helper(cls, "eval", fake_method)

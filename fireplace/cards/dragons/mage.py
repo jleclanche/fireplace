@@ -1,6 +1,5 @@
 from ..utils import *
 
-
 ##
 # Minions
 
@@ -17,7 +16,7 @@ class DRG_104:
 
     # After you cast three spells in a turn, summon a 5/5_Elemental.
     progress_total = 3
-    reward = Summon(CONTROLLER, "DRG_104t2"), ClearProgress(SELF)
+    reward = Summon(CONTROLLER, "DRG_104t2")
     events = (
         Play(CONTROLLER, SPELL).after(AddProgress(SELF, Play.CARD)),
         TURN_BEGIN.on(ClearProgress(SELF)),
@@ -148,7 +147,7 @@ class DRG_106:
     # Deal $2 damage to a minion. If you're holding a Dragon, <b>Discover</b> a spell.
     requirements = {PlayReq.REQ_MINION_TARGET: 0, PlayReq.REQ_TARGET_TO_PLAY: 0}
     powered_up = HOLDING_DRAGON
-    play = Hit(TARGET, 2), powered_up & DISCOVER(RandomDragon())
+    play = Hit(TARGET, 2), powered_up & DISCOVER(RandomSpell())
 
 
 class DRG_321:
@@ -172,7 +171,7 @@ class DRG_321:
             direction = Direction.LEFT
         elif right_minion:
             direction = Direction.RIGHT
-        damage = self.controller.get_spell_damage(8)
+        damage = self.controller.get_spell_damage(self, 8)
         action = HitExcessDamage(target, damage)
         if direction == Direction.LEFT:
             while left_minion:

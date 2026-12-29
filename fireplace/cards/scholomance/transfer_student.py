@@ -1,6 +1,5 @@
 from ..utils import *
 
-
 ##
 # Minions
 
@@ -32,7 +31,7 @@ TRANSFER_STUDENT_EFFECT = Switch(
         BoardEnum.ULDUM_CITY: Morph(SELF, "SCH_199t25"),
         BoardEnum.DRAGONBLIGHT: Morph(SELF, "SCH_199t21"),
         BoardEnum.OUTLAND: Morph(SELF, "SCH_199t22"),
-        # BoardEnum.SCHOLOMANCE: Morph(SELF, "SCH_199t23"),
+        BoardEnum.SCHOLOMANCE: Morph(SELF, "SCH_199t23"),
         None: Morph(SELF, "SCH_199t"),
     },
 )
@@ -43,10 +42,10 @@ class SCH_199:
 
     # This has different effects based on which game board you're on.
     class Hand:
-        events = GameStart.on(TRANSFER_STUDENT_EFFECT)
+        events = GameStart().on(TRANSFER_STUDENT_EFFECT)
 
     class Deck:
-        events = GameStart.on(TRANSFER_STUDENT_EFFECT)
+        events = GameStart().on(TRANSFER_STUDENT_EFFECT)
 
 
 class SCH_199t2:
@@ -148,7 +147,7 @@ class SCH_199t13:
     """Transfer Student"""
 
     # <b>Battlecry:</b> <b>Adapt</b>.
-    play = Adapt()
+    play = Adapt(SELF)
 
 
 class SCH_199t14:

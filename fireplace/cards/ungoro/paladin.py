@@ -1,6 +1,5 @@
 from ..utils import *
 
-
 ##
 # Minions
 
@@ -8,9 +7,7 @@ from ..utils import *
 class UNG_011:
     """Hydrologist"""
 
-    play = WITH_SECRECTS & (DISCOVER(RandomSpell(secret=True))) | (
-        DISCOVER(RandomSpell(secret=True, card_class=CardClass.PALADIN))
-    )
+    play = DISCOVER(RandomSpell(secret=True))
 
 
 class UNG_015:
@@ -75,7 +72,7 @@ class UNG_952e:
     deathrattle = Summon(CONTROLLER, "UNG_810")
 
 
-class UNG_954:
+class UNG_954(QuestRewardProtect):
     """The Last Kaleidosaur"""
 
     progress_total = 6

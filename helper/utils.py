@@ -5,7 +5,6 @@ from hearthstone.enums import CardSet, CardType
 
 from fireplace.cards import get_script_definition
 
-
 RED = "\033[91m"
 GREEN = "\033[92m"
 YELLOW = "\033[93m"
@@ -29,8 +28,17 @@ SOLVED_KEYWORDS = [
     "Destroy any minion damaged by this minion.",
     r"Your Hero Power deals \d+_extra damage.",
     r"Spell Damage \+\d+",
+    r"Arcane Spell Damage \+\d+",
+    r"Fire Spell Damage \+\d+",
+    r"Frost Spell Damage \+\d+",
+    r"Nature Spell Damage \+\d+",
+    r"Holy Spell Damage \+\d+",
+    r"Shadow Spell Damage \+\d+",
+    r"Fel Spell Damage \+\d+",
+    r"Physical Spell Damage \+\d+",
     r"Overload: \(\d+\)",
     r"This is an Elemental, Mech,\nDemon, Murloc, Dragon,\nBeast, Pirate and Totem\.",
+    "Tradeable",
 ]
 
 DUMMY_CARDS = (

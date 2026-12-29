@@ -1,6 +1,5 @@
 from ..utils import *
 
-
 ##
 # Minions
 
@@ -26,7 +25,7 @@ class AT_049:
     inspire = Buff(FRIENDLY_MINIONS + TOTEM, "AT_049e")
 
 
-AT_049e = buff(+1, +1)
+AT_049e = buff(atk=2)
 
 
 class AT_054:

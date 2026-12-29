@@ -1,6 +1,5 @@
 from ..utils import *
 
-
 ##
 # Minions
 
@@ -16,9 +15,7 @@ class ULD_180:
     """Sunstruck Henchman"""
 
     # At the start of your turn, this has a 50% chance to_fall asleep.
-    events = OWN_TURN_BEGIN.on(
-        COINFLIP & SetTags(SELF, {GameTag.NUM_TURNS_IN_PLAY: -1})
-    )
+    events = OWN_TURN_BEGIN.on(COINFLIP & SetTags(SELF, {GameTag.NUM_TURNS_IN_PLAY: 0}))
 
 
 class ULD_196:

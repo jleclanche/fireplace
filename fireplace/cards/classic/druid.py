@@ -1,6 +1,5 @@
 from ..utils import *
 
-
 ##
 # Minions
 
@@ -65,7 +64,7 @@ class EX1_573:
     choose = ("EX1_573a", "EX1_573b")
     play = ChooseBoth(CONTROLLER) & (
         Buff(FRIENDLY_MINIONS - SELF, "EX1_573ae"),
-        Summon(CONTROLLER, "EX1_573t") * 2,
+        SummonBothSides(CONTROLLER, "EX1_573t") * 2,
     )
 
 
@@ -88,11 +87,11 @@ class NEW1_008:
 
     requirements = {PlayReq.REQ_TARGET_IF_AVAILABLE: 0}
     choose = ("NEW1_008a", "NEW1_008b")
-    play = ChooseBoth(CONTROLLER) & (Draw(CONTROLLER), Heal(TARGET, 5))
+    play = ChooseBoth(CONTROLLER) & ((Draw(CONTROLLER) * 2), Heal(TARGET, 5))
 
 
 class NEW1_008a:
-    play = Draw(CONTROLLER)
+    play = Draw(CONTROLLER) * 2
 
 
 class NEW1_008b:

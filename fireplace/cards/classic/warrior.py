@@ -1,6 +1,5 @@
 from ..utils import *
 
-
 ##
 # Minions
 
@@ -61,20 +60,10 @@ class CS2_103:
         PlayReq.REQ_MINION_TARGET: 0,
         PlayReq.REQ_TARGET_TO_PLAY: 0,
     }
-    play = Buff(TARGET, "CS2_103e"), Buff(TARGET, "CS2_103e2")
+    play = Buff(TARGET, "CS2_103e2")
 
 
-@custom_card
-class CS2_103e:
-    tags = {
-        GameTag.CARDNAME: "Charge",
-        GameTag.TAG_ONE_TURN_EFFECT: True,
-        GameTag.CANNOT_ATTACK_HEROES: True,
-        GameTag.CARDTYPE: CardType.ENCHANTMENT,
-    }
-
-
-CS2_103e2 = buff(charge=True)
+CS2_103e2 = buff(atk=2, charge=True)
 
 
 class CS2_104:
@@ -206,10 +195,11 @@ NEW1_036e = buff(health_minimum=1)
 class EX1_084:
     """Warsong Commander"""
 
-    update = Refresh(FRIENDLY_MINIONS + CHARGE, buff="EX1_084e")
+    # After you summon another minion, give it <b>Rush</b>.
+    events = Summon(CONTROLLER, MINION - SELF).after(Buff(Summon.CARD, "EX1_084e"))
 
 
-EX1_084e = buff(atk=1)
+EX1_084e = buff(rush=True)
 
 
 ##

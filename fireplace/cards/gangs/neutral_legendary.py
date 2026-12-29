@@ -1,6 +1,5 @@
 from ..utils import *
 
-
 ##
 # Minions
 
@@ -8,7 +7,7 @@ from ..utils import *
 class CFM_341:
     """Sergeant Sally"""
 
-    deathrattle = Hit(ALL_MINIONS, ATK(SELF))
+    deathrattle = Hit(ENEMY_MINIONS, ATK(SELF))
 
 
 class CFM_344:
@@ -100,9 +99,8 @@ class CFM_621:
             new_card.custom_card = True
 
             def create_custom_card(new_card):
-                new_card.data.scripts.play = (
-                    card1.data.scripts.play + card2.data.scripts.play
-                )
+                new_card.entity_1 = card1
+                new_card.entity_2 = card2
                 new_card.requirements = card1.requirements | card2.requirements
                 new_card.tags[GameTag.CARDTEXT_ENTITY_0] = card1.description
                 new_card.tags[GameTag.CARDTEXT_ENTITY_1] = card2.description
@@ -113,6 +111,22 @@ class CFM_621:
 
     powered_up = -FindDuplicates(FRIENDLY_DECK)
     play = powered_up & KazakusAction(CONTROLLER)
+
+
+class CFM_621t:
+    def play(self):
+        if self.entity_1:
+            yield CastSpell(self.entity_1, self.target)
+        if self.entity_2:
+            yield CastSpell(self.entity_2, self.target)
+
+
+class CFM_621t14(CFM_621t):
+    pass
+
+
+class CFM_621t15(CFM_621t):
+    pass
 
 
 class CFM_637:
@@ -126,7 +140,7 @@ class CFM_670:
     """Mayor Noggenfogger"""
 
     update = (Refresh(PLAYER, {GameTag.ALL_TARGETS_RANDOM: True}),)
-    events = Attack(MINION).on(
+    events = Attack(CHARACTER).on(
         COINFLIP
         & Retarget(
             Attack.ATTACKER,
@@ -160,7 +174,7 @@ class CFM_806:
     """Wrathion"""
 
     play = Draw(CONTROLLER).then(
-        Find(Draw.CARD + DRAGON) & (FULL_HAND | ExtraBattlecry(SELF, None))
+        Find(Draw.CARD + DRAGON + IN_HAND) & ExtraBattlecry(SELF, None)
     )
 
 

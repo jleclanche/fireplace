@@ -1,6 +1,5 @@
 from ..utils import *
 
-
 ##
 # Minions
 
@@ -32,7 +31,9 @@ class DAL_434:
     """Arcane Watcher"""
 
     # Can't attack unless you have <b>Spell Damage</b>.
-    update = Find(FRIENDLY + SPELLPOWER) | Refresh(SELF, {GameTag.CANT_ATTACK: True})
+    update = (AttrValue(GameTag.CURRENT_SPELLPOWER)(CONTROLLER) > 0) | Refresh(
+        SELF, {GameTag.CANT_ATTACK: True}
+    )
 
 
 class DAL_539:
@@ -63,7 +64,6 @@ class DAL_582:
 
 class DAL_582t:
     play = Summon(CONTROLLER, "DAL_582t2")
-    draw = CAST_WHEN_DRAWN
 
 
 class DAL_749:

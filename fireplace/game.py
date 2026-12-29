@@ -15,6 +15,8 @@ from .actions import (
     EventListener,
     GameStart,
     Play,
+    Reward,
+    Trade,
 )
 from .card import THE_COIN
 from .cards import standard_board_skins
@@ -23,7 +25,6 @@ from .entity import Entity
 from .exceptions import GameOver
 from .managers import GameManager
 from .utils import CardList
-
 
 if TYPE_CHECKING:
     from .actions import Action
@@ -62,7 +63,12 @@ class BaseGame(Entity):
 
     def __iter__(self):
         return chain(
-            self.entities, self.hands, self.decks, self.graveyard, self.setaside
+            self.entities,
+            self.hands,
+            self.decks,
+            self.graveyard,
+            self.setaside,
+            self.removed,
         )
 
     @property
@@ -71,7 +77,9 @@ class BaseGame(Entity):
 
     @property
     def is_standard(self):
-        return self.player1.is_standard and self.player2.is_standard
+        # self.players, not player1 and player2: those are only known once
+        # setup picks the first player.
+        return all(player.is_standard for player in self.players)
 
     @property
     def board(self):
@@ -96,6 +104,10 @@ class BaseGame(Entity):
     @property
     def graveyard(self):
         return CardList(chain(self.players[0].graveyard, self.players[1].graveyard))
+
+    @property
+    def removed(self):
+        return CardList(chain(self.players[0].removed, self.players[1].removed))
 
     @property
     def entities(self):
@@ -137,9 +149,11 @@ class BaseGame(Entity):
 
         if type != BlockType.PLAY:
             self._action_stack -= 1
+
         if not self._action_stack:
             self.log("Empty stack, refreshing auras and processing deaths")
             self.refresh_auras()
+            self.process_reward()
             self.process_deaths()
 
     def action_block(
@@ -183,6 +197,11 @@ class BaseGame(Entity):
         actions = [Play(card, target, index, choose)]
         return self.action_block(player, actions, type, index, target)
 
+    def trade_card(self, card: "PlayableCard"):
+        type = BlockType.TRADE
+        actions = [Trade(card)]
+        return self.action_block(card.controller, actions, type)
+
     def process_deaths(self):
         type = BlockType.DEATHS
 
@@ -190,6 +209,55 @@ class BaseGame(Entity):
             self.action_start(type, self, 0, None)
             self.trigger(self, [Death(self.live_entities)], event_args=None)
             self.action_end(type, self)
+
+    def process_reward(self):
+        type = BlockType.TRIGGER
+
+        finished_card = [card for card in self if card.is_card and card.finished]
+        if finished_card:
+            self.action_start(type, self, 0, None)
+            self.trigger(self, [Reward(finished_card)], event_args=None)
+            self.action_end(type, self)
+
+    def trigger_event(self, source, event, args):
+        """
+        An event of the game itself: the base_events of a Game subclass, the
+        rule of a Tavern Brawl ("When you cast a spell, ..."). The game has no
+        controller, and every action reads one from its source (a choice to
+        wait for, the owner of a card it creates); the rule acts for the
+        player its event names (Play.PLAYER, Death's controller...), as the
+        official brawls do with an enchantment on each player.
+        """
+        actor = next(
+            (a for a in args if getattr(a, "type", None) == CardType.PLAYER), None
+        )
+        if actor is None:
+            actor = next(
+                (
+                    a.controller
+                    for a in args
+                    if getattr(a, "type", CardType.INVALID) > CardType.PLAYER
+                ),
+                None,
+            )
+        if actor is None:
+            return super().trigger_event(source, event, args)
+        actions = []
+        for action in event.actions:
+            if callable(action):
+                ac = action(self, *args)
+                if not ac:
+                    continue
+                if not hasattr(ac, "__iter__"):
+                    actions.append(ac)
+                else:
+                    actions += ac
+            else:
+                actions.append(action)
+        ret = self.trigger(actor, actions, args)
+        if event.once:
+            self._events.remove(event)
+        return ret
 
     def trigger(self, source, actions, event_args):
         """
@@ -343,7 +411,10 @@ class BaseGame(Entity):
     def end_turn_cleanup(self):
         self.manager.step(self.next_step, Step.MAIN_NEXT)
         for character in self.current_player.characters.filter(frozen=True):
-            if not character.num_attacks and not character.exhausted:
+            if (
+                character.num_attacks < character.max_attacks
+                and not character.exhausted
+            ):
                 self.log("Freeze fades from %r", character)
                 character.frozen = False
         for buff in self.entities.filter(one_turn_effect=True):
@@ -353,6 +424,10 @@ class BaseGame(Entity):
             for buff in CardList(entity.entities).filter(one_turn_effect=True):
                 self.log("Ending One-Turn effect: %r", buff)
                 buff.remove()
+            if entity.immolatestage > 0:
+                entity.immolatestage -= 1
+                if entity.immolatestage == 0:
+                    entity.discard()
         # Extra turn
         if self.next_players:
             next_player = self.next_players.pop(0)
@@ -370,19 +445,23 @@ class BaseGame(Entity):
         self.manager.turn(player)
         return ret
 
-    def _begin_turn(self, player: "Player"):
-        self.manager.step(self.next_step, Step.MAIN_START)
-        self.manager.step(self.next_step, Step.MAIN_ACTION)
-
+    def _ready_turn(self, player: "Player"):
+        """
+        Ready \a player's turn before "At the start of your turn" effects:
+        mana crystal and mana, overload, hero power, attacks.
+        """
         for p in self.players:
             p.cards_drawn_this_turn = 0
+            p.damage_dealt_to_enemy_hero_this_turn = 0
 
         player.turn_start = timegm(time.gmtime())
         player.last_turn = player.turn
+        player.turns.append(self.turn)
         player.turn = self.turn
         player.cards_played_this_turn = 0
         player.minions_played_this_turn = 0
         player.minions_killed_this_turn = 0
+        player.healed_this_turn = 0
         player.combo = False
         player.max_mana += 1
         player.used_mana = 0
@@ -390,16 +469,11 @@ class BaseGame(Entity):
         player.overloaded = 0
         player.elemental_played_last_turn = player.elemental_played_this_turn
         player.elemental_played_this_turn = 0
+        player.hero_health_changed_this_turn = 0
 
         for entity in self.live_entities:
             if entity.type != CardType.PLAYER:
                 entity.turns_in_play += 1
-
-        for entity in player.live_entities:
-            if getattr(entity, "dormant_turns", 0):
-                entity.dormant_turns -= 1
-                if entity.dormant_turns == 0:
-                    self.queue_actions(player, [Awaken(entity)])
 
         if player.hero.power:
             player.hero.power.activations_this_turn = 0
@@ -407,8 +481,25 @@ class BaseGame(Entity):
 
         for character in self.characters:
             character.num_attacks = 0
+            character.num_attacks_only_minion = 0
+            character.additional_attacks = 0
+            character.additional_attacks_only_minion = 0
             character.damaged_this_turn = 0
             character.healed_this_turn = 0
+            if character.controller != player:
+                character.damaged_on_opponent_turn = 0
+
+    def _begin_turn(self, player: "Player"):
+        self.manager.step(self.next_step, Step.MAIN_START)
+        self.manager.step(self.next_step, Step.MAIN_ACTION)
+
+        for entity in player.entities:
+            if entity.type == CardType.LOCATION and entity.cooldown:
+                entity.cooldown -= 1
+            if getattr(entity, "dormant_turns", 0):
+                entity.dormant_turns -= 1
+                if entity.dormant_turns == 0:
+                    self.queue_actions(player, [Awaken(entity)])
 
         player.draw()
         self.manager.step(self.next_step, Step.MAIN_END)
@@ -455,6 +546,7 @@ class MulliganRules(BaseGame):
         self.queue_actions(self, [GameStart()])
         for player in self.players:
             player.starting_hand = CardList(player.hand[:])
+            player.shuffle_deck()
         self.begin_turn(self.player1)
 
 

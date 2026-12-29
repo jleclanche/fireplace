@@ -2,20 +2,24 @@
 Targeting logic
 """
 
-from hearthstone.enums import CardType, Rarity
+from hearthstone.enums import CardType, GameTag, Rarity, Race
+
+from . import enums
 
 from .enums import PlayReq
 
+from .cards.utils import FRIENDLY_UNDEAD_DIED, SOUL_FRAGMENT
 
 TARGETING_PREREQUISITES = (
     PlayReq.REQ_TARGET_TO_PLAY,
+    enums.REQ_TARGET_IF_AVAILABLE_AND_FRIENDLY_UNDEAD_DIED,
     PlayReq.REQ_TARGET_FOR_COMBO,
     PlayReq.REQ_TARGET_IF_AVAILABLE,
     PlayReq.REQ_TARGET_IF_AVAILABLE_AND_DRAGON_IN_HAND,
     PlayReq.REQ_TARGET_IF_AVAILABLE_AND_MINIMUM_FRIENDLY_MINIONS,
     PlayReq.REQ_TARGET_IF_AVAILABLE_AND_MINIMUM_FRIENDLY_SECRETS,
     PlayReq.REQ_TARGET_IF_AVAILABLE_AND_HERO_ATTACKED_THIS_TURN,
-    PlayReq.REQ_TARGET_IF_AVAILABE_AND_ELEMENTAL_PLAYED_LAST_TURN,
+    PlayReq.REQ_TARGET_IF_AVAILABLE_AND_ELEMENTAL_PLAYED_LAST_TURN,
     PlayReq.REQ_TARGET_IF_AVAILABLE_AND_NO_3_COST_CARD_IN_DECK,
     PlayReq.REQ_TARGET_IF_AVAILABLE_AND_HERO_HAS_ATTACK,
     PlayReq.REQ_TARGET_IF_AVAILABLE_AND_MINIMUM_SPELLS_PLAYED_THIS_TURN,
@@ -27,8 +31,15 @@ TARGETING_PREREQUISITES = (
     PlayReq.REQ_TARGET_IF_AVAILABLE_AND_COST_5_OR_MORE_SPELL_IN_HAND,
     PlayReq.REQ_TARGET_IF_AVAILABLE_AND_MIN_MANA_CRYSTAL,
     PlayReq.REQ_TARGET_IF_AVAILABLE_AND_FRIENDLY_LACKEY,
-    # PlayReq.REQ_TARGET_IF_AVAILABLE_AND_PLAYER_HEALTH_CHANGED_THIS_TURN,
-    # PlayReq.REQ_TARGET_IF_AVAILABLE_AND_SOUL_FRAGMENT_IN_DECK,
+    PlayReq.REQ_TARGET_IF_AVAILABLE_AND_PLAYER_HEALTH_CHANGED_THIS_TURN,
+    PlayReq.REQ_TARGET_IF_AVAILABLE_AND_SOUL_FRAGMENT_IN_DECK,
+    PlayReq.REQ_DAMAGED_TARGET_UNLESS_COMBO,
+    PlayReq.REQ_TARGET_IF_AVAILABLE_AND_DECK_LESS_OR_EQUAL,
+    PlayReq.REQ_TARGET_IF_AVAILABLE_AND_CONTROLLER_OTHER_WITH_RACE,
+    PlayReq.REQ_TARGET_IF_AVAILABLE_AND_WEAPON_EQUIPPED,
+    PlayReq.REQ_TARGET_IF_AVAILABLE_AND_SHADOW_IN_HAND,
+    PlayReq.REQ_TARGET_IF_AVAILABLE_AND_HERO_DAMAGED_THIS_TURN,
+    PlayReq.REQ_TARGET_IF_AVAILABLE_AND_CAST_SPELL_WHILE_HOLDING,
     # PlayReq.REQ_TARGET_IF_AVAILABLE_AND_BOUGHT_RACE_THIS_TURN,
     # PlayReq.REQ_TARGET_IF_AVAILABLE_AND_SOLD_RACE_THIS_TURN,
 )
@@ -40,21 +51,39 @@ def is_valid_target(self, target, requirements=None):
         # Battlecries can never target themselves
         return False
 
-    if target.type == CardType.MINION:
-        if target.dormant:
-            return False
+    if target.type in (CardType.MINION, CardType.HERO):
         if target.dead:
             return False
         if target.stealthed and self.controller != target.controller:
             return False
         if target.immune and self.controller != target.controller:
             return False
+        if (
+            target.cant_be_targeted_by_opponent_abilities
+            and self.controller != target.controller
+            and self.type in (CardType.SPELL, CardType.HERO_POWER)
+        ):
+            return False
         if self.type == CardType.SPELL and target.cant_be_targeted_by_abilities:
             return False
         if self.type == CardType.HERO_POWER and target.cant_be_targeted_by_hero_powers:
             return False
 
-    if target.cant_be_targeted_by_opponents and self.controller != target.controller:
+    if target.type == CardType.MINION:
+        if target.dormant:
+            return False
+
+    if (
+        getattr(target, "cant_be_targeted_by_opponents", False)
+        and self.controller != target.controller
+    ):
+        return False
+
+    if (
+        target.type == CardType.HERO
+        and self.type == CardType.SPELL
+        and self.controller.spells_cant_target_heroes
+    ):
         return False
 
     if requirements is None:
@@ -71,7 +100,22 @@ def is_valid_target(self, target, requirements=None):
         return False
 
     for req, param in requirements.items():
-        if req == PlayReq.REQ_MINION_TARGET:
+        if req == enums.REQ_TARGET_IMP:
+            if not target.data.tags.get(GameTag.IMP):
+                return False
+        elif req == enums.REQ_TARGET_IF_AVAILABLE_AND_FRIENDLY_UNDEAD_DIED:
+            if not FRIENDLY_UNDEAD_DIED.check(self):
+                return False
+        elif req == PlayReq.REQ_TARGET_IF_AVAILABLE_AND_MIN_MANA_CRYSTAL:
+            if self.controller.max_mana < param:
+                return False
+        elif req == PlayReq.REQ_TARGET_SILVER_HAND_RECRUIT:
+            if target.id != "CS2_101t":
+                return False
+        elif req == PlayReq.REQ_LOCATION_TARGET:
+            if target.type != CardType.LOCATION:
+                return False
+        elif req == PlayReq.REQ_MINION_TARGET:
             if target.type != CardType.MINION:
                 return False
         elif req == PlayReq.REQ_FRIENDLY_TARGET:
@@ -94,6 +138,9 @@ def is_valid_target(self, target, requirements=None):
                 return False
         elif req == PlayReq.REQ_TARGET_WITH_RACE:
             if target.type != CardType.MINION or param not in target.races:
+                return False
+        elif req == PlayReq.REQ_TARGET_HAS_RACE:
+            if target.type != CardType.MINION or target.race == Race.INVALID:
                 return False
         elif req == PlayReq.REQ_HERO_TARGET:
             if target.type != CardType.HERO:
@@ -130,6 +177,15 @@ def is_valid_target(self, target, requirements=None):
                 target.type != CardType.MINION
                 and target != self.controller.opponent.hero
             ):
+                return False
+        elif req == PlayReq.REQ_TARGET_IF_AVAILABLE_AND_PLAYER_HEALTH_CHANGED_THIS_TURN:
+            if not self.controller.hero_health_changed_this_turn:
+                return False
+        elif req == PlayReq.REQ_TARGET_IF_AVAILABLE_AND_SOUL_FRAGMENT_IN_DECK:
+            if not self.controller.deck.contains(SOUL_FRAGMENT):
+                return False
+        elif req == PlayReq.REQ_DAMAGED_TARGET_UNLESS_COMBO:
+            if not target.damage and not self.controller.combo:
                 return False
 
     return True

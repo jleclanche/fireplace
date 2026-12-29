@@ -1,6 +1,11 @@
+from copy import deepcopy
+
 from utils import *
 
+import fireplace.cards
+from fireplace.actions import Destroy
 from fireplace.cards.utils import JOUST, Give
+from fireplace.managers import BaseObserver
 
 
 def test_armor():
@@ -98,6 +103,75 @@ def test_bounce():
     assert brewmaster2 not in game.player1.field
     assert brewmaster2 in game.player1.graveyard
     assert brewmaster2 in game.graveyard
+
+
+def test_bounce_silenced():
+    # Wiki (Silence): "returning a silenced minion to its owner's hand will
+    # restore the minion to its original stats and card text, removing the
+    # silence"
+    game = prepare_empty_game()
+    senjin = game.player1.give("CS2_179")
+    senjin.play()
+    game.player1.give("CS2_092").play(target=senjin)
+    assert senjin.atk == 3 + 4
+    game.player1.give(SILENCE).play(target=senjin)
+    assert senjin.silenced
+    assert not senjin.taunt
+    assert senjin.atk == 3
+    game.end_turn()
+
+    game.player2.give("EX1_581").play(target=senjin)
+    assert senjin.zone == Zone.HAND
+    assert not senjin.silenced
+    assert senjin.taunt
+    assert not senjin.buffs
+    game.end_turn()
+
+    senjin.play()
+    assert not senjin.silenced
+    assert senjin.taunt
+    assert senjin.atk == 3
+    assert senjin.health == 5
+
+
+def test_bounce_silenced_deathrattle():
+    game = prepare_empty_game()
+    golem = game.player1.give("EX1_556")
+    golem.play()
+    game.player1.give(SILENCE).play(target=golem)
+    assert not golem.has_deathrattle
+    game.player1.give("EX1_049").play(target=golem)
+    assert golem.zone == Zone.HAND
+    assert golem.has_deathrattle
+    game.end_turn()
+    game.end_turn()
+
+    golem.play()
+    game.player1.give(FIREBALL).play(target=golem)
+    assert golem.dead
+    assert game.player1.field[-1].id == "skele21"
+
+
+def test_bounce_keywords():
+    # Back in the hand, a minion has its keywords again
+    game = prepare_empty_game()
+    squire = game.player1.give("EX1_008")
+    squire.play()
+    game.player1.give(MOONFIRE).play(target=squire)
+    assert not squire.divine_shield
+    game.player1.give("EX1_049").play(target=squire)
+    assert squire.divine_shield
+
+
+def test_silenced_stays_silenced_in_graveyard():
+    game = prepare_empty_game()
+    golem = game.player1.give("EX1_556")
+    golem.play()
+    game.player1.give(SILENCE).play(target=golem)
+    game.player1.give(FIREBALL).play(target=golem)
+    assert golem.dead
+    assert golem.silenced
+    assert not game.player1.field
 
 
 def test_card_draw():
@@ -262,9 +336,9 @@ def test_deathrattle():
     assert not loothoarder.dead
     archer = game.current_player.give("CS2_189")
     archer.play(target=loothoarder)
-    # Minions restore to full health when in graveyard.
+    # Minions retain their damage when entering the graveyard.
     assert loothoarder in game.player1.graveyard
-    assert loothoarder.damage == 0
+    assert loothoarder.damage == 1
     assert loothoarder.dead
     assert len(game.current_player.opponent.hand) == cardcount + 1
     game.end_turn()
@@ -321,6 +395,15 @@ def test_discover():
     assert len(game.player1.hand) == 1
 
 
+def test_mock_discover():
+    game = prepare_empty_game(CardClass.PRIEST, CardClass.PRIEST)
+    assert game.player1.choice is None
+    curator = game.player1.give("LOE_006")
+    with mock(RandomMinion, ["EX1_029", "EX1_029", "EX1_029"]):
+        curator.play()
+        assert game.player1.choice.cards == ["EX1_029", "EX1_029", "EX1_029"]
+
+
 def test_divine_shield():
     game = prepare_game(CardClass.MAGE, CardClass.MAGE)
     squire = game.player1.give("EX1_008")
@@ -338,14 +421,14 @@ def test_divine_shield():
     # test spell damage events with Divine Shield
     gurubashi = game.player1.summon("EX1_399")
     assert gurubashi.atk == 2
-    assert gurubashi.health == 7
+    assert gurubashi.health == 8
     assert not gurubashi.divine_shield
     game.player1.give(HAND_OF_PROTECTION).play(target=gurubashi)
     assert gurubashi.divine_shield
     game.player1.give(MOONFIRE).play(target=gurubashi)
     assert not gurubashi.divine_shield
     assert gurubashi.atk == 2
-    assert gurubashi.health == 7
+    assert gurubashi.health == 8
 
     # test hero power damage events with Divine Shield
     game.player1.give(HAND_OF_PROTECTION).play(target=gurubashi)
@@ -355,7 +438,7 @@ def test_divine_shield():
     game.player2.hero.power.use(target=gurubashi)
     assert not gurubashi.divine_shield
     assert gurubashi.atk == 2
-    assert gurubashi.health == 7
+    assert gurubashi.health == 8
     game.end_turn()
 
     # test combat damage events with Divine Shield
@@ -366,7 +449,7 @@ def test_divine_shield():
     assert wisp.dead
     assert not gurubashi.divine_shield
     assert gurubashi.atk == 2
-    assert gurubashi.health == 7
+    assert gurubashi.health == 8
 
 
 def test_fatigue():
@@ -598,6 +681,32 @@ def test_morph():
     assert len(game.current_player.opponent.hand) == 1
 
 
+def test_hand_morph_keeps_buffs():
+    game = prepare_empty_game()
+    player = game.player1
+    original = player.give(WISP)
+    buff = original.buff(original, "CS2_188o", atk=2, max_health=1, cost=-1)
+
+    original.morph("CS2_182")
+    transformed = original.morphed
+    assert transformed in player.hand
+    assert not original.buffs
+    assert buff.owner is transformed
+    assert (transformed.atk, transformed.health, transformed.cost) == (6, 6, 3)
+
+    transformed.morph("CS2_182")
+    transformed = transformed.morphed
+    assert transformed.buffs == [buff]
+    assert (transformed.atk, transformed.health, transformed.cost) == (6, 6, 3)
+
+    player.max_mana = 10
+    transformed.play()
+    assert transformed.buffs == [buff]
+    transformed.morph("CS2_tk1")
+    assert not transformed.morphed.buffs
+    assert buff.zone == Zone.REMOVEDFROMGAME
+
+
 def test_mulligan():
     # Create and start a game but do not perform the mulligan yet
     game = init_game(game_class=Game)
@@ -790,9 +899,9 @@ def test_spell_power():
     game.player1.give(MOONFIRE).play(target=game.player2.hero)
     expected_health -= 1 + 1 + 5
     assert game.player2.hero.health == expected_health
-    # Test heals are not affected
-    game.player1.give(HOLY_LIGHT).play(target=game.player2.hero)
-    expected_health += 6
+    # Test heals are not affected (Healing Touch: Holy Light no longer targets)
+    game.player1.give("CS2_007").play(target=game.player2.hero)
+    expected_health += 8
     assert game.player2.hero.health == expected_health
     game.end_turn()
     game.end_turn()
@@ -813,6 +922,173 @@ def test_spell_power():
     game.player1.give("EX1_277").play()
     expected_health -= 3 + 1
     assert game.player2.hero.health == expected_health
+
+
+DOOMSAYER = "NEW1_021"
+HARVEST_GOLEM = "EX1_556"
+DAMAGED_GOLEM = "skele21"
+
+
+class StartOfTurnSnapshots(BaseObserver):
+    """
+    Records the state of \a player each time a minion is destroyed
+    (Doomsayer's "At the start of your turn" effect).
+    """
+
+    def __init__(self, game, player):
+        self.game = game
+        self.player = player
+        self.snapshots = []
+
+    def targeted_action(self, action, source, target, *args):
+        if not isinstance(action, Destroy):
+            return
+        player = self.player
+        self.snapshots.append(
+            {
+                "game_turn": self.game.turn,
+                "turn": player.turn,
+                "max_mana": player.max_mana,
+                "used_mana": player.used_mana,
+                "mana": player.mana,
+                "overloaded": player.overloaded,
+                "overload_locked": player.overload_locked,
+                "power_activations": player.hero.power.activations_this_turn,
+                "hero_attacks": player.hero.num_attacks,
+                "hero_health": player.hero.health,
+                "hand": len(player.hand),
+                "cards_drawn": player.cards_drawn_this_turn,
+            }
+        )
+
+    def at_turn(self, turn):
+        return [s for s in self.snapshots if s["game_turn"] == turn][0]
+
+
+def _snapshots(game, player):
+    observer = StartOfTurnSnapshots(game, player)
+    game.manager.register(observer)
+    return observer
+
+
+def test_start_of_turn_summoned_minion_is_exhausted():
+    # Mana, hero power and exhaustion are refreshed before "At the start
+    # of your turn" effects: a minion they summon cannot attack.
+    game = prepare_game()
+    game.player1.summon(DOOMSAYER)
+    game.player1.summon(HARVEST_GOLEM)
+    game.skip_turn()
+    assert len(game.player1.field) == 1
+    golem = game.player1.field[0]
+    assert golem.id == DAMAGED_GOLEM
+    assert golem.asleep
+    assert not golem.can_attack()
+
+
+def test_start_of_turn_alarmobot_swapped_minion_is_exhausted():
+    game = prepare_game()
+    game.player1.discard_hand()
+    game.player1.summon("EX1_006")
+    yeti = game.player1.give("CS2_182")
+    game.skip_turn()
+    assert yeti.zone == Zone.PLAY
+    assert yeti.asleep
+    assert not yeti.can_attack()
+
+
+def test_start_of_turn_mana_refreshed_before_effects():
+    game = prepare_game(CardClass.WARRIOR, CardClass.WARRIOR, game_class=Game)
+    player = game.player1
+    player.summon(DOOMSAYER)
+    player.give(GOLDSHIRE_FOOTMAN).play()
+    assert player.mana == 0
+    hand = len(player.hand)
+    observer = _snapshots(game, player)
+    game.skip_turn()
+    snapshot = observer.at_turn(3)
+    assert snapshot["turn"] == 3
+    assert snapshot["max_mana"] == 2
+    assert snapshot["used_mana"] == 0
+    assert snapshot["mana"] == 2
+    # The draw comes after the effects
+    assert snapshot["hand"] == hand
+    assert snapshot["cards_drawn"] == 0
+    assert len(player.hand) == hand + 1
+    assert player.mana == player.max_mana == 2
+
+
+def test_start_of_turn_hero_power_and_attacks_refreshed_before_effects():
+    game = prepare_game(CardClass.WARRIOR, CardClass.WARRIOR)
+    player = game.player1
+    player.summon(DOOMSAYER)
+    player.hero.power.use()
+    player.give(LIGHTS_JUSTICE).play()
+    player.hero.attack(target=game.player2.hero)
+    assert player.hero.power.activations_this_turn == 1
+    assert player.hero.num_attacks == 1
+    observer = _snapshots(game, player)
+    game.skip_turn()
+    snapshot = observer.at_turn(3)
+    assert snapshot["power_activations"] == 0
+    assert snapshot["hero_attacks"] == 0
+
+
+def test_start_of_turn_overload_locked_before_effects():
+    game = prepare_game(CardClass.SHAMAN, CardClass.SHAMAN, game_class=Game)
+    player = game.player1
+    player.give("EX1_243").play()  # Dust Devil, Overload: (2)
+    player.summon(DOOMSAYER)
+    assert player.overloaded == 2
+    observer = _snapshots(game, player)
+    game.skip_turn()
+    snapshot = observer.at_turn(3)
+    assert snapshot["max_mana"] == 2
+    assert snapshot["overload_locked"] == 2
+    assert snapshot["overloaded"] == 0
+    assert snapshot["mana"] == 0
+    assert player.overload_locked == 2
+    assert player.mana == 0
+
+
+def test_start_of_turn_fatigue_after_effects():
+    game = prepare_game()
+    player = game.player1
+    player.draw(len(player.deck))
+    assert len(player.deck) == 0
+    player.summon(DOOMSAYER)
+    player.summon(HARVEST_GOLEM)
+    observer = _snapshots(game, player)
+    game.skip_turn()
+    snapshot = observer.at_turn(3)
+    assert snapshot["hero_health"] == 30
+    assert player.hero.health == 30 - 1
+    assert [minion.id for minion in player.field] == [DAMAGED_GOLEM]
+
+
+def test_start_of_turn_draw_waits_for_choice_in_a_copy():
+    # Sphere of Sapience opens a choice at the start of the turn, and the
+    # draw waits for it. A copy of the game made while it is open draws in
+    # the copy when the copy makes the choice, not in the original game.
+    game = prepare_game()
+    player = game.player1
+    player.discard_hand()
+    player.give("SCH_259").play()
+    game.end_turn()
+    game.end_turn()
+    assert player.choice
+    assert not player.hand
+    deck = len(player.deck)
+    copy = _copy_game(game)
+    copy.player1.choice.choose(copy.player1.choice.cards[0])
+    assert not copy.player1.choice
+    assert len(copy.player1.hand) == 1
+    assert len(copy.player1.deck) == deck - 1
+    assert player.choice
+    assert not player.hand
+    assert len(player.deck) == deck
+    player.choice.choose(player.choice.cards[0])
+    assert len(player.hand) == 1
+    assert len(player.deck) == deck - 1
 
 
 def test_stealth_windfury():
@@ -945,3 +1221,155 @@ def test_weapon_sheathing():
     game.end_turn()
 
     assert not weapon.exhausted
+
+
+def _copy_game(game):
+    # Like a bot looking ahead: a deep copy that shares the card database.
+    memo = {id(card): card for card in fireplace.cards.db.values()}
+    return deepcopy(game, memo)
+
+
+def _stack_deck(player):
+    # Three known minions on top of the deck: nothing transforms in hand.
+    for id in ("CS2_182", "CS2_231", "CS2_120"):
+        player.give(id).zone = Zone.DECK
+
+
+def _play_tracking(game):
+    game.player1.discard_hand()
+    _stack_deck(game.player1)
+    game.player1.give("DS1_184").play()
+    choice = game.player1.choice
+    assert choice
+    assert len(choice.cards) == 3
+    return choice, list(choice.cards)
+
+
+def test_choice_left_open_in_another_game():
+    # A choice belongs to its game: a Tracking left open in one game
+    # (conceded, abandoned) must not touch the Tracking of another game.
+    game1 = prepare_empty_game()
+    choice1, cards1 = _play_tracking(game1)
+    game2 = prepare_empty_game()
+    choice2, cards2 = _play_tracking(game2)
+    assert choice2 is not choice1
+    choice2.choose(cards2[0])
+    assert game2.player1.hand == [cards2[0]]
+    assert not game2.player1.choice
+
+    assert game1.player1.choice is choice1
+    assert list(choice1.cards) == cards1
+    choice1.choose(cards1[1])
+    assert game1.player1.hand == [cards1[1]]
+    assert not game1.player1.choice
+
+
+def test_choice_callback_left_open_in_another_game():
+    # Southsea Scoundrel: the rest of the effect waits for the choice.
+    # A Scoundrel left open in one game must not empty it in another game.
+    game1 = prepare_empty_game()
+    _stack_deck(game1.player2)
+    game1.player1.discard_hand()
+    game1.player1.give("BAR_081").play()
+    assert game1.player1.choice
+    game2 = prepare_empty_game()
+    _stack_deck(game2.player2)
+    game2.player1.discard_hand()
+    game2.player1.give("BAR_081").play()
+    pick = game2.player1.choice.cards[0]
+    game2.player1.choice.choose(pick)
+    assert [card.id for card in game2.player1.hand] == [pick.id]
+
+
+def test_choices_open_at_the_same_time_in_two_games():
+    game1 = prepare_empty_game()
+    game2 = prepare_empty_game()
+    choice1, cards1 = _play_tracking(game1)
+    choice2, cards2 = _play_tracking(game2)
+    assert game1.player1.choice is choice1
+    assert list(choice1.cards) == cards1
+    choice1.choose(cards1[2])
+    assert game1.player1.hand == [cards1[2]]
+    assert game2.player1.choice is choice2
+    assert list(choice2.cards) == cards2
+    choice2.choose(cards2[1])
+    assert game2.player1.hand == [cards2[1]]
+
+
+def test_choice_open_in_a_copy_of_the_game():
+    # A bot copies the game while a choice is open, chooses in the copy
+    # and plays on (another Tracking, left open): the game is untouched.
+    game = prepare_empty_game()
+    choice, cards = _play_tracking(game)
+    game_copy = _copy_game(game)
+    copy_choice = game_copy.player1.choice
+    assert copy_choice is not choice
+    copy_choice.choose(copy_choice.cards[0])
+    assert [card.id for card in game_copy.player1.hand] == [cards[0].id]
+    _play_tracking(game_copy)
+
+    assert game.player1.choice is choice
+    assert list(choice.cards) == cards
+    choice.choose(cards[2])
+    assert game.player1.hand == [cards[2]]
+    assert not game.player1.choice
+
+
+def test_discover_left_open_in_another_game():
+    # Glaciate: Discover an 8-Cost minion. Summon and Freeze it.
+    game1 = prepare_game()
+    game1.player1.give("AV_107").play()
+    choice1 = game1.player1.choice
+    assert choice1
+    game2 = prepare_game()
+    game2.player1.give("AV_107").play()
+    choice2 = game2.player1.choice
+    assert choice2 is not choice1
+    pick = choice2.cards[0]
+    choice2.choose(pick)
+    assert pick in game2.player1.field
+    assert pick.frozen
+    assert all(card.game is game1 for card in choice1.cards)
+
+
+class PlayDuringHealBroadcast(BaseObserver):
+    """
+    Plays \a card in \a other_game while this game resolves its first heal
+    broadcast: two games run in two threads, and the thread switches there.
+    """
+
+    def __init__(self, other_game, card):
+        self.other_game = other_game
+        self.card = card
+        self.armed = False
+
+    def targeted_action(self, action, source, target, *args):
+        if isinstance(action, Heal):
+            self.armed = True
+
+    def action_start(self, type, source, index, target):
+        if self.armed and type == BlockType.TRIGGER:
+            self.armed = False
+            self.other_game.player1.give(self.card).play()
+
+
+def _lightwarden_and_two_damaged_minions(game):
+    lightwarden = game.player1.give("EX1_001").play()
+    for _ in range(2):
+        yeti = game.player1.give("CS2_182").play()
+        yeti.damage = 2
+    assert lightwarden.atk == 1
+    return lightwarden
+
+
+def test_heal_broadcasts_stay_in_their_game():
+    # Circle of Healing in two games at once: each heal of a game
+    # triggers that game's Lightwarden once, and only once.
+    game1 = prepare_game()
+    game2 = prepare_game()
+    lightwarden1 = _lightwarden_and_two_damaged_minions(game1)
+    lightwarden2 = _lightwarden_and_two_damaged_minions(game2)
+    game1.manager.register(PlayDuringHealBroadcast(game2, CIRCLE_OF_HEALING))
+    game1.player1.give(CIRCLE_OF_HEALING).play()
+    assert lightwarden1.atk == 1 + 2 * 2
+    assert lightwarden2.atk == 1 + 2 * 2

@@ -1,6 +1,6 @@
 from fireplace.exceptions import GameOver
 from fireplace.managers import BaseObserver
-from fireplace.utils import play_turn, setup_game
+from fireplace.utils import play_turn
 from full_game import test_full_game
 from utils import *
 
@@ -35,8 +35,8 @@ def test_event_queue_summon():
     unleash.play()
 
     assert reaver in game.player2.hand
-    assert buzzard.health == 1
-    assert len(game.player2.field) == 1
+    assert buzzard.dead
+    assert len(game.player2.field) == 0
 
 
 def test_silence():
@@ -251,7 +251,14 @@ def test_observer():
                 }
 
     try:
-        game = setup_game()
+        deck = [WISP, "CS2_182", FIREBALL] * 10
+        game = Game(
+            players=(
+                Player("Player1", deck[:], CardClass.MAGE.default_hero),
+                Player("Player2", deck[:], CardClass.MAGE.default_hero),
+            )
+        )
+        game.start()
         game.manager.register(Manager(game))
         for player in game.players:
             log.info("Can mulligan %r" % (player.choice.cards))
@@ -262,3 +269,48 @@ def test_observer():
             play_turn(game)
     except GameOver:
         log.info("Game completed normally.")
+
+
+def test_cast_spell_targets_enemies_if_possible():
+    game = prepare_game()
+    game.cheat_action(game.player1, [CastSpellTargetsEnemiesIfPossible(FIREBALL)])
+    assert game.player2.hero.health == 30 - 6
+
+
+def test_cast_spell_targets_friendly_if_possible():
+    game = prepare_game()
+    game.cheat_action(game.player1.hero, [CastSpellTargetsSelfIfPossible(FIREBALL)])
+    assert game.player1.hero.health == 30 - 6
+
+
+def test_set_state_buff():
+    game = prepare_game()
+    wisp = game.player1.give(WISP).play()
+    yeti = game.player1.give("CS2_182").play()
+    game.cheat_action(game.player1, [SetStateBuff(yeti, wisp, "ULD_262e")])
+    assert yeti.health == wisp.health == 1
+
+
+def test_double_brilliant_macaw():
+    game = prepare_game()
+    game.player1.give("EX1_319").play()
+    assert game.player1.hero.damage == 3
+    game.player1.give("DED_509").play()
+    assert game.player1.hero.damage == 6
+    game.player1.give("DED_509").play()
+    assert game.player1.hero.damage == 9
+
+
+def test_shudderwock_and_brilliant_macaw():
+    game = prepare_game()
+    game.player1.give("EX1_319").play()
+    assert game.player1.hero.damage == 3
+    game.skip_turn()
+    game.player1.give("GIL_820").play()
+    assert game.player1.hero.damage == 6
+    game.skip_turn()
+    game.player1.give("DED_509").play()
+    assert game.player1.hero.damage == 9
+    game.skip_turn()
+    game.player1.give("GIL_820").play()
+    assert game.player1.hero.damage == 12

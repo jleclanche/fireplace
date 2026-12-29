@@ -1,6 +1,5 @@
 from ..utils import *
 
-
 ##
 # Minions
 
@@ -9,7 +8,7 @@ class DRG_089:
     """Dragonqueen Alexstrasza"""
 
     # [x]<b>Battlecry:</b> If your deck has no duplicates, add 2 other random Dragons to
-    # your hand. They cost (0).
+    # your hand. They cost (1).
     powered_up = -FindDuplicates(FRIENDLY_DECK)
     play = (
         powered_up
@@ -19,7 +18,7 @@ class DRG_089:
 
 
 class DRG_089e:
-    cost = SET(1)
+    cost = SET(0)
     events = REMOVED_IN_PLAY
 
 
@@ -35,11 +34,15 @@ class DRG_099:
 
     # [x]<b>Battlecry:</b> Draw Galakrond. If you're already Galakrond, unleash a
     # Devastation.
-    play = Find(GALAKROND + FRIENDLY_HERO) & (
-        Choice(CONTROLLER, ["DRG_099t1", "DRG_099t2", "DRG_099t3", "DRG_099t4"]).then(
-            Battlecry(Choice.CARD, None)
-        )
-    ) | (Find(GALAKROND + FRIENDLY_DECK) & ForceDraw(GALAKROND))
+    play = (
+        Find(GALAKROND + FRIENDLY_HERO)
+        & (
+            Choice(
+                CONTROLLER, ["DRG_099t1", "DRG_099t2", "DRG_099t3", "DRG_099t4"]
+            ).then(Battlecry(Choice.CARD, None))
+        ),
+        Find(GALAKROND + FRIENDLY_DECK) & FORCE_DRAW(GALAKROND),
+    )
 
 
 class DRG_099t1:

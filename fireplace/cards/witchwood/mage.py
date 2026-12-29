@@ -1,6 +1,5 @@
 from ..utils import *
 
-
 ##
 # Minions
 
@@ -9,14 +8,8 @@ class GIL_116:
     """Arcane Keysmith"""
 
     # <b>Battlecry:</b> <b>Discover</b> a <b>Secret</b>. Put it into the battlefield.
-    play = WITH_SECRECTS & (
-        Discover(CONTROLLER, RandomSpell(secret=True)).then(
-            Summon(CONTROLLER, Discover.CARD)
-        )
-    ) | (
-        Discover(CONTROLLER, RandomSpell(secret=True, card_class=CardClass.MAGE)).then(
-            Summon(CONTROLLER, Discover.CARD)
-        )
+    play = Discover(CONTROLLER, RandomSpell(secret=True)).then(
+        Summon(CONTROLLER, Discover.CARD)
     )
 
 
@@ -31,7 +24,7 @@ class GIL_640:
     """Curio Collector"""
 
     # Whenever you draw a card, gain +1/+1.
-    events = Draw(CONTROLLER).after(Buff(Draw.CARD, "GIL_640e"))
+    events = Draw(CONTROLLER).on(Buff(SELF, "GIL_640e"))
 
 
 GIL_640e = buff(+1, +1)
@@ -56,7 +49,7 @@ class GIL_691:
     """Archmage Arugal"""
 
     # Whenever you draw a minion, add a copy of it to_your hand.
-    events = Draw(CONTROLLER, MINION).after(Give(CONTROLLER, ExactCopy(Draw.CARD)))
+    events = Draw(CONTROLLER, MINION).on(Give(CONTROLLER, ExactCopy(Draw.CARD)))
 
 
 class GIL_838:

@@ -1,6 +1,5 @@
 from ..utils import *
 
-
 ##
 # Minions
 
@@ -15,7 +14,7 @@ class ICC_025:
 class ICC_096:
     """Furnacefire Colossus"""
 
-    play = Discard(IN_HAND + WEAPON).then(
+    play = Discard(FRIENDLY_HAND + WEAPON).then(
         Buff(
             SELF,
             "ICC_096e",
@@ -55,9 +54,7 @@ ICC_810e = buff(+2, +2)
 class ICC_812:
     """Meat Wagon"""
 
-    deathrattle = Summon(
-        CONTROLLER, RANDOM(FRIENDLY_DECK + MINION + (ATK <= ATK(SELF)))
-    )
+    deathrattle = Summon(CONTROLLER, RANDOM(FRIENDLY_DECK + MINION + (ATK < ATK(SELF))))
 
 
 class ICC_901:

@@ -1,3 +1,5 @@
+import copy
+import functools
 from collections import OrderedDict
 
 from hearthstone.enums import (
@@ -8,14 +10,15 @@ from hearthstone.enums import (
     Mulligan,
     PlayState,
     Race,
+    SpellSchool,
     Step,
     Zone,
 )
 
 from .dsl import LazyNum, LazyValue, Selector
-from .dsl.copy import Copy, RebornCopy
+from .dsl.copy import Copy, RebornCopy, copy_buffs
 from .dsl.random_picker import RandomMinion
-from .dsl.selector import SELF
+from .dsl.selector import *
 from .entity import Entity
 from .enums import DISCARDED
 from .exceptions import InvalidAction
@@ -36,7 +39,7 @@ def _eval_card(source, card):
         card = card.evaluate(source)
 
     if isinstance(card, Action):
-        card = card.trigger(source)[0]
+        card = card.trigger(source)
 
     if isinstance(card, Selector):
         card = card.eval(source.game, source)
@@ -50,6 +53,8 @@ def _eval_card(source, card):
     for card in cards:
         if isinstance(card, str):
             ret.append(source.controller.card(card, source))
+        elif isinstance(card, list):
+            ret += card
         else:
             ret.append(card)
 
@@ -57,6 +62,7 @@ def _eval_card(source, card):
 
 
 class EventListener:
+    BEFORE = 0
     ON = 1
     AFTER = 2
 
@@ -96,13 +102,16 @@ class ActionArg(LazyValue):
     def __repr__(self):
         return "<%s.%s>" % (self.owner.__name__, self.name)
 
+    def __index__(self):
+        return self.index
+
     def evaluate(self, source):
         # This is used when an event listener triggers and the callback
         # Action has arguments of the type Action.FOO
         # XXX we rely on source.event_args to be set, but it's very racey.
         # If multiple events happen on an entity at once, stuff will go wrong.
         assert source.event_args
-        return source.event_args[self.index]
+        return source.event_args[self]
 
 
 class CardArg(ActionArg):
@@ -114,6 +123,17 @@ class IntArg(ActionArg, LazyNum):
     def evaluate(self, source):
         ret = super().evaluate(source)
         return self.num(ret)
+
+
+class SourceArg(CardArg):
+    def __init__(self):
+        self.index = -1
+
+    def __repr__(self):
+        return "<SOURCE>"
+
+
+SOURCE = SourceArg()
 
 
 class Action(metaclass=ActionMeta):
@@ -132,6 +152,9 @@ class Action(metaclass=ActionMeta):
     def after(self, *actions):
         return EventListener(self, actions, EventListener.AFTER)
 
+    def before(self, *actions):
+        return EventListener(self, actions, EventListener.BEFORE)
+
     def on(self, *actions):
         return EventListener(self, actions, EventListener.ON)
 
@@ -145,11 +168,14 @@ class Action(metaclass=ActionMeta):
         ret.times = self.times
         return ret
 
+    def _event_class(self):
+        return self.__class__
+
     def _broadcast(self, entity, source, at, *args):
         for event in entity.events:
             if event.at != at:
                 continue
-            if isinstance(event.trigger, self.__class__) and event.trigger.matches(
+            if isinstance(event.trigger, self._event_class()) and event.trigger.matches(
                 entity, source, args
             ):
                 log.info("%r triggers off %r from %r", entity, self, source)
@@ -163,7 +189,10 @@ class Action(metaclass=ActionMeta):
 
     def broadcast(self, source, at, *args):
         source.game.action_start(BlockType.TRIGGER, source, 0, None)
+        self._broadcast_all(source, at, *args)
+        source.game.action_end(BlockType.TRIGGER, source)
 
+    def _broadcast_all(self, source, at, *args):
         for entity in source.game.entities:
             self._broadcast(entity, source, at, *args)
         for hand in source.game.hands:
@@ -172,8 +201,6 @@ class Action(metaclass=ActionMeta):
         for deck in source.game.decks:
             for entity in deck.entities:
                 self._broadcast(entity, source, at, *args)
-
-        source.game.action_end(BlockType.TRIGGER, source)
 
     def queue_broadcast(self, obj, args):
         self.event_queue.append((obj, args))
@@ -184,7 +211,17 @@ class Action(metaclass=ActionMeta):
         self.event_queue = []
 
     def get_args(self, source):
-        return self._args
+        ret = []
+        for k, v in zip(self.ARGS, self._args):
+            v = _eval_card(source, v)
+            if isinstance(k, IntArg) or isinstance(k, CardArg):
+                while hasattr(v, "__iter__"):
+                    if len(v) == 0:
+                        v = None
+                    else:
+                        v = v[0]
+            ret.append(v)
+        return ret
 
     def matches(self, entity, source, args):
         for arg, match in zip(args, self._args):
@@ -209,7 +246,15 @@ class Action(metaclass=ActionMeta):
                 return False
         return True
 
-    def trigger_choice_callback(self):
+    def trigger_choice_callback(self, card):
+        for action in self._callback:
+            actions = [action]
+            if callable(action):
+                actions = action(self.source, self.player, self.cards, card)
+            self.source.game.trigger(
+                self.source, actions, [self.player, self.cards, card]
+            )
+        self.callback = self._callback
         callbacks = self.choice_callback
         self.choice_callback = []
         for callback in callbacks:
@@ -227,19 +272,22 @@ class Attack(GameAction):
     Make \a ATTACKER attack \a DEFENDER
     """
 
-    ATTACKER = ActionArg()
-    DEFENDER = ActionArg()
+    ATTACKER = CardArg()
+    DEFENDER = CardArg()
 
-    def get_args(self, source):
-        attackers = _eval_card(source, self._args[0])
-        attacker = attackers[0] if attackers else None
-        defenders = _eval_card(source, self._args[1])
-        defender = defenders[0] if defenders else None
-        return attacker, defender
+    def trigger(self, source):
+        args = self.get_args(source)
+        self.do(source, *args)
+        for action in self.callback:
+            actions = action(source, *args) if callable(action) else [action]
+            if actions:
+                source.game.queue_actions(source, actions, event_args=args)
 
     def do(self, source, attacker, defender):
         log.info("%r attacks %r", attacker, defender)
         if not attacker or not defender:
+            return
+        if defender.dead or defender.zone != Zone.PLAY:
             return
         attacker.attack_target = defender
         defender.defending = True
@@ -253,7 +301,7 @@ class Attack(GameAction):
         defender = source.game.proposed_defender
         source.game.proposed_attacker = None
         source.game.proposed_defender = None
-        if attacker.should_exit_combat:
+        if attacker.zone != Zone.PLAY or attacker.should_exit_combat:
             log.info("Attack has been interrupted.")
             attacker.attack_target = None
             defender.defending = False
@@ -274,6 +322,10 @@ class Attack(GameAction):
         defender.defending = False
         if source == attacker:
             attacker.num_attacks += 1
+            if attacker.additional_attacks_only_minion > 0:
+                attacker.num_attacks_only_minion += 1
+        if attacker.type == CardType.HERO:
+            attacker.controller.hero_attacks_this_game += 1
 
 
 class BeginTurn(GameAction):
@@ -281,18 +333,26 @@ class BeginTurn(GameAction):
     Make \a player begin the turn
     """
 
-    PLAYER = ActionArg()
+    PLAYER = CardArg()
 
     def do(self, source, player):
         source.manager.step(source.next_step, Step.MAIN_READY)
         source.turn += 1
         source.log("%s begins turn %i", player, source.turn)
         source.current_player = player
+        source._ready_turn(player)
         source.manager.step(source.next_step, Step.MAIN_START_TRIGGERS)
         source.manager.step(source.next_step, source.next_step)
         source.game.manager.game_action(self, source, player)
         self.broadcast(source, EventListener.ON, player)
-        source._begin_turn(player)
+        if player.choice:
+            # A partial on a bound method, not a lambda: a deep copy of the
+            # game copies it with the game, and the copy draws in the copy.
+            player.choice.choice_callback.append(
+                functools.partial(source._begin_turn, player)
+            )
+        else:
+            source._begin_turn(player)
 
 
 class Concede(GameAction):
@@ -300,7 +360,7 @@ class Concede(GameAction):
     Make \a player concede
     """
 
-    PLAYER = ActionArg()
+    PLAYER = CardArg()
 
     def do(self, source, player):
         player.playstate = PlayState.CONCEDED
@@ -357,11 +417,32 @@ class Death(GameAction):
         for card in cards:
             if not card.dead:
                 continue
+            if card.destroyed_source is None:
+                card.destroyed_source = card.damaged_source
             if card.zone == Zone.PLAY:
                 card._dead_position = card.zone_position - 1
+                if card.type == CardType.MINION and not card.leaves_no_corpse:
+                    card.controller.corpses += 1
             card.zone = Zone.GRAVEYARD
             source.game.check_for_end_game()
             source.game.refresh_auras()
+            if card.type == CardType.MINION:
+                controller = card.controller
+                candidates = list(controller.hand)
+                if controller.infuse_in_deck:
+                    candidates += list(controller.deck)
+                for candidate in candidates:
+                    if not candidate.has_infuse:
+                        continue
+                    race = getattr(candidate.data.scripts, "infuse_race", None)
+                    if race is not None and race not in card.races:
+                        continue
+                    candidate.infuse += 1
+                    hook = getattr(candidate.data.scripts, "on_infuse", None)
+                    if hook:
+                        source.game.queue_actions(candidate, hook(candidate, card))
+                    if candidate.infuse >= candidate.data_num_1:
+                        source.game.queue_actions(candidate, [Infuse(candidate)])
             log.info("Processing Deathrattle for %r", card)
             self._trigger = False
             source.game.manager.game_action(self, source, card)
@@ -379,7 +460,7 @@ class EndTurn(GameAction):
     End the current turn
     """
 
-    PLAYER = ActionArg()
+    PLAYER = CardArg()
 
     def do(self, source, player):
         if player.choice:
@@ -388,6 +469,9 @@ class EndTurn(GameAction):
             )
         source.game.manager.game_action(self, source, player)
         self.broadcast(source, EventListener.ON, player)
+        for card in player.hand:
+            if card.temporary:
+                card.discard()
         if player.extra_end_turn_effect:
             self.broadcast(source, EventListener.ON, player)
         source.game._end_turn()
@@ -400,13 +484,8 @@ class Joust(GameAction):
     see dsl.evaluators.JoustEvaluator.
     """
 
-    CHALLENGER = ActionArg()
-    DEFENDER = ActionArg()
-
-    def get_args(self, source):
-        challenger = self._args[0].eval(source.game, source)
-        defender = self._args[1].eval(source.game, source)
-        return challenger and challenger[0], defender and defender[0]
+    CHALLENGER = CardArg()
+    DEFENDER = CardArg()
 
     def do(self, source, challenger, defender):
         log.info("Jousting %r vs %r", challenger, defender)
@@ -415,7 +494,7 @@ class Joust(GameAction):
 
 
 class MulliganChoice(GameAction):
-    PLAYER = ActionArg()
+    PLAYER = CardArg()
 
     def __init__(self, *args, callback):
         super().__init__(*args)
@@ -424,6 +503,7 @@ class MulliganChoice(GameAction):
     def do(self, source, player):
         player.mulligan_state = Mulligan.INPUT
         player.choice = self
+        source.game.refresh_auras()
         # NOTE: Ideally, we give The Coin when the Mulligan is over.
         # Unfortunately, that's not compatible with Blizzard's way.
         self.cards = player.hand.exclude(id="GAME_005")
@@ -444,6 +524,7 @@ class MulliganChoice(GameAction):
             new_card._summon_index = card.zone_position
             card.zone = Zone.DECK
             new_card.zone = Zone.HAND
+        self.source.game.refresh_auras()
         self.player.shuffle_deck()
         self.player.mulligan_state = Mulligan.DONE
 
@@ -457,26 +538,52 @@ class Play(GameAction):
     Choose play action from \a choose or None.
     """
 
-    PLAYER = ActionArg()
+    PLAYER = CardArg()
     CARD = CardArg()
-    TARGET = ActionArg()
+    TARGET = CardArg()
     INDEX = IntArg()
-    CHOOSE = ActionArg()
+    CHOOSE = CardArg()
+
+    def _broadcast_all(self, source, at, *args):
+        if at == EventListener.ON:
+            super()._broadcast_all(source, EventListener.BEFORE, *args)
+            if args[1].cant_play:
+                return
+        return super()._broadcast_all(source, at, *args)
 
     def _broadcast(self, entity, source, at, *args):
         # Prevent cards from triggering off their own play
         if entity is args[1]:
             return
+        if at == EventListener.BEFORE and args[1].cant_play:
+            return
         return super()._broadcast(entity, source, at, *args)
+
+    def _trigger_spellbursts(self, card, entities):
+        for index, entity in enumerate(entities):
+            if card.controller.choice:
+                card.controller.choice.choice_callback.append(
+                    functools.partial(self._trigger_spellbursts, card, entities[index:])
+                )
+                return
+            card.game.queue_actions(card, [Spellburst(entity, card)])
 
     def do(self, source, card, target, index, choose):
         player = source
         log.info("%s plays %r (target=%r, index=%r)", player, card, target, index)
 
-        player.pay_cost(card, card.cost)
+        card.cost_when_played = card.cost
+        player.pay_cost(card, card.cost_when_played)
 
         card.target = target
         card._summon_index = index
+
+        # Pathmaker (AV_210)
+        # [x]<b>Battlecry:</b> Cast the other choice from the last <b>Choose
+        # One</b> spell you've cast. @<b>Battlecry:</b> {0}
+        if card.type == CardType.SPELL and choose:
+            other_choice = next(c for c in card.choose_cards if c is not choose)
+            player.other_choice_from_the_last_choose_one_spell = other_choice
 
         battlecry_card = choose or card
         # We check whether the battlecry will trigger, before the card.zone changes
@@ -502,8 +609,19 @@ class Play(GameAction):
         # We need to fake a Summon broadcast.
         summon_action = Summon(player, card)
 
+        if card.echo:
+            source.game.queue_actions(card, [Give(player, Buff(Copy(SELF), "GIL_000"))])
+
         if card.type == CardType.SPELL and card.twinspell:
             source.game.queue_actions(card, [Give(player, card.twinspell_copy)])
+
+        actions = card.get_actions("magnetic")
+        if actions:
+            source.game.trigger(card, actions, event_args=None)
+
+        for hand in player.hand[:]:
+            if hand.corrupt and hand.cost < card.cost:
+                source.game.queue_actions(player, [Corrupt(hand)])
 
         if card.type in (CardType.MINION, CardType.WEAPON):
             self.queue_broadcast(
@@ -514,21 +632,10 @@ class Play(GameAction):
 
         # "Can't Play" (aka Counter) means triggers don't happen either
         if not card.cant_play:
-            if card.play_outcast and card.get_actions("outcast"):
-                source.game.trigger(card, card.get_actions("outcast"), event_args=None)
-            elif trigger_battlecry:
+            if trigger_battlecry:
                 source.game.queue_actions(
                     card, [Battlecry(battlecry_card, card.target)]
                 )
-
-            if card.echo:
-                source.game.queue_actions(
-                    card, [Give(player, Buff(Copy(SELF), "GIL_000"))]
-                )
-
-            actions = card.get_actions("magnetic")
-            if actions:
-                source.game.trigger(card, actions, event_args=None)
 
             # If the play action transforms the card (eg. Druid of the Claw), we
             # have to broadcast the morph result as minion instead.
@@ -540,33 +647,48 @@ class Play(GameAction):
                 )
             self.broadcast(player, EventListener.AFTER, player, played_card, target)
 
-        player.combo = True
-        player.last_card_played = card
-        if card.type == CardType.MINION:
-            player.minions_played_this_turn += 1
-            if Race.TOTEM in card.races:
-                card.controller.times_totem_summoned_this_game += 1
-            if Race.ELEMENTAL in card.races:
-                player.elemental_played_this_turn += 1
-        player.cards_played_this_turn += 1
-        player.cards_played_this_game.append(card)
-        card.turn_played = source.game.turn
-        card.choose = None
+            player.combo = True
+            player.last_card_played = card
+            if card.type == CardType.MINION:
+                player.minions_played_this_turn += 1
+                if Race.TOTEM in card.races:
+                    player.times_totem_summoned_this_game += 1
+                if Race.PIRATE in card.races:
+                    player.times_pirate_summoned_this_game += 1
+                if Race.BEAST in card.races:
+                    player.times_beast_summoned_this_game += 1
+                if Race.ELEMENTAL in card.races:
+                    player.elemental_played_this_turn += 1
+            elif card.type == CardType.SPELL:
+                player.spells_played_this_game += 1
+                entities = list(
+                    player.field.filter(dormant=False, type=CardType.MINION)
+                )
+                if player.weapon:
+                    entities.append(player.weapon)
+                entities = sorted(
+                    (entity for entity in entities if entity.has_spellburst),
+                    key=lambda entity: entity.play_counter,
+                )
+                self._trigger_spellbursts(card, entities)
+            player.cards_played_this_turn += 1
+            player.cards_played_this_game.append(card)
+            for hand in player.hand:
+                hand.cards_played_when_holding.append(card)
+            card.turn_played = source.game.turn
+            card.choose = None
 
 
 class Activate(GameAction):
-    PLAYER = ActionArg()
     CARD = CardArg()
-    TARGET = ActionArg()
-    CHOOSE = ActionArg()
+    TARGET = CardArg()
+    CHOOSE = CardArg()
 
-    def get_args(self, source):
-        return (source,) + super().get_args(source)
-
-    def do(self, source, player, heropower, target, choose):
+    def do(self, source, heropower, target, choose):
+        player = heropower.controller
         player.pay_cost(heropower, heropower.cost)
-        source.game.manager.game_action(self, source, player, heropower, target, choose)
-        self.broadcast(source, EventListener.ON, player, heropower, target, choose)
+        source.game.manager.game_action(self, source, heropower, target, choose)
+        self.broadcast(source, EventListener.ON, heropower, target, choose)
 
         card = choose or heropower
         source.game.action_start(BlockType.PLAY, heropower, 0, target)
@@ -579,12 +701,13 @@ class Activate(GameAction):
                 if actions:
                     source.game.trigger(entity, actions, event_args=None)
 
-        self.broadcast(source, EventListener.AFTER, player, heropower, target, choose)
+        self.broadcast(source, EventListener.AFTER, heropower, target, choose)
         heropower.activations_this_turn += 1
+        heropower.activations_this_game += 1
 
 
 class Overload(GameAction):
-    PLAYER = ActionArg()
+    PLAYER = CardArg()
     AMOUNT = IntArg()
 
     def do(self, source, player, amount):
@@ -604,7 +727,6 @@ class TargetedAction(Action):
     def __init__(self, *args, **kwargs):
         self.source = kwargs.pop("source", None)
         super().__init__(*args, **kwargs)
-        self.trigger_index = 0
 
     def __repr__(self):
         args = ["%s=%r" % (k, v) for k, v in zip(self.ARGS[1:], self._args[1:])]
@@ -613,6 +735,15 @@ class TargetedAction(Action):
     def __mul__(self, value):
         self.times = value
         return self
+
+    _execution = False
+
+    def _copy_for_execution(self):
+        ret = copy.copy(self)
+        ret._execution = True
+        ret.event_queue = []
+        ret.choice_callback = []
+        return ret
 
     def eval(self, selector, source):
         if isinstance(selector, Entity):
@@ -623,29 +754,18 @@ class TargetedAction(Action):
     def get_target_args(self, source, target):
         ret = []
         for k, v in zip(self.ARGS[1:], self._args[1:]):
-            if isinstance(v, Selector):
-                # evaluate Selector arguments
-                v = v.eval(source.game, source)
-            elif isinstance(v, LazyValue):
-                v = v.evaluate(source)
-            elif isinstance(v, Action):
-                v = v.trigger(source)[0]
-            elif isinstance(k, CardArg):
-                v = _eval_card(source, v)
+            v = _eval_card(source, v)
+            if isinstance(k, IntArg) or isinstance(k, CardArg):
+                while hasattr(v, "__iter__"):
+                    if len(v) == 0:
+                        v = None
+                    else:
+                        v = v[0]
             ret.append(v)
         return ret
 
-    def get_targets(self, source, t):
-        if isinstance(t, Entity):
-            ret = t
-        elif isinstance(t, LazyValue):
-            ret = t.evaluate(source)
-        elif isinstance(t, str):
-            ret = source.controller.card(t, source=source)
-        elif isinstance(t, Action):
-            ret = t.trigger(source)[0]
-        else:
-            ret = t.eval(source.game, source)
+    def get_targets(self, source):
+        ret = _eval_card(source, self._args[0])
         if not ret:
             return []
         if not hasattr(ret, "__iter__"):
@@ -654,6 +774,14 @@ class TargetedAction(Action):
         return ret
 
     def trigger(self, source):
+        if not self._execution:
+            # The action of a card script is shared by every game of the
+            # process, and an execution keeps its state on the action: a
+            # choice until it is made (player, cards, the callback held back),
+            # the broadcasts it queues, its trigger index. Each execution gets
+            # its own copy of the action.
+            return self._copy_for_execution().trigger(source)
+
         ret = []
 
         if self.source is not None and isinstance(self.source, Selector):
@@ -670,30 +798,29 @@ class TargetedAction(Action):
             times = times.eval(source.game, source)
 
         for i in range(times):
-            ret += self._trigger(i, source)
+            ret += self._trigger(source)
 
         self.resolve_broadcasts()
 
         return ret
 
-    def _trigger(self, i, source):
-        if source.controller.choice:
-            self.choice_callback.append(lambda: self._trigger(i, source))
-            return []
+    def _trigger(self, source):
         ret = []
-        self.trigger_index = i
-        args = self.get_args(source)
-        targets = self.get_targets(source, args[0])
-        args = args[1:]
+        targets = self.get_targets(source)
         log.info("%r triggering %r targeting %r", source, self, targets)
         for target in targets:
+            if target is None:
+                continue
             target_args = self.get_target_args(source, target)
             ret.append(self.do(source, target, *target_args))
 
             for action in self.callback:
                 log.info("%r queues up callback %r", self, action)
+                actions = [action]
+                if callable(action):
+                    actions = action(source, target, *target_args)
                 ret += source.game.queue_actions(
-                    source, [action], event_args=[target] + target_args
+                    source, actions, event_args=[target] + target_args
                 )
         return ret
 
@@ -706,13 +833,7 @@ class Buff(TargetedAction):
     """
 
     TARGET = ActionArg()
-    BUFF = ActionArg()
-
-    def get_target_args(self, source, target):
-        buff = self._args[1]
-        buff = source.controller.card(buff, source=source)
-        buff.source = source
-        return [buff]
+    BUFF = CardArg()
 
     def do(self, source, target, buff):
         kwargs = self._kwargs.copy()
@@ -720,24 +841,33 @@ class Buff(TargetedAction):
             if isinstance(v, LazyValue):
                 v = v.evaluate(source)
             setattr(buff, k, v)
+        buff.source = source
         buff.apply(target)
         source.game.manager.targeted_action(self, source, target, buff)
+        self.broadcast(source, EventListener.AFTER, target, buff)
         return target
+
+
+class SetStats(TargetedAction):
+    TARGET = ActionArg()
+    BUFF = CardArg()
+    ATK = IntArg()
+    HEALTH = IntArg()
+
+    def do(self, source, target, buff, atk, health):
+        buff._xatk = atk
+        buff._xhealth = health
+        buff.source = source
+        buff.apply(target)
 
 
 class MultiBuff(TargetedAction):
     TARGET = ActionArg()
     BUFFS = ActionArg()
 
-    def get_target_args(self, source, target):
-        buffs = self._args[1]
-        buffs = [source.controller.card(buff, source=source) for buff in buffs]
-        for buff in buffs:
-            buff.source = source
-        return [buffs]
-
     def do(self, source, target, buffs):
         for buff in buffs:
+            buff.source = source
             kwargs = self._kwargs.copy()
             for k, v in kwargs.items():
                 if isinstance(v, LazyValue):
@@ -750,26 +880,23 @@ class MultiBuff(TargetedAction):
 
 class StoringBuff(TargetedAction):
     TARGET = ActionArg()
-    BUFF = ActionArg()
+    BUFF = CardArg()
     CARD = ActionArg()
 
-    def get_target_args(self, source, target):
-        buff = self._args[1]
-        card = _eval_card(source, self._args[2])[0]
-        buff = source.controller.card(buff, source=source)
+    def do(self, source, target, buff, cards):
+        log.info("%r store card %r", buff, cards)
         buff.source = source
-        return [buff, card]
-
-    def do(self, source, target, buff, card):
-        log.info("%r store card %r", buff, card)
-        buff.store_card = card
-        return buff.apply(target)
+        buff.store_card = cards if isinstance(cards, list) else [cards]
+        buff.apply(target)
+        return target
 
 
 class Bounce(TargetedAction):
     """
     Bounce minion targets on the field back into the hand.
     """
+
+    TARGET = ActionArg()
 
     def do(self, source, target):
         if len(target.controller.hand) >= target.controller.max_hand_size:
@@ -782,6 +909,7 @@ class Bounce(TargetedAction):
 
 
 class Choice(TargetedAction):
+    PLAYER = ActionArg()
     CARDS = ActionArg()
     CARD = ActionArg()
 
@@ -798,20 +926,38 @@ class Choice(TargetedAction):
                     eval_cards.append(card.evaluate(source)[0])
                 elif isinstance(card, str):
                     eval_cards.append(source.controller.card(card, source))
+                elif isinstance(card, Selector):
+                    eval_cards += card.eval(source.game, source)
                 else:
                     eval_cards.append(card)
             cards = eval_cards
 
         return [cards]
 
+    def _trigger(self, source):
+        target = self.get_targets(source)[0]
+        if target.choice:
+            choice_callback = self.choice_callback
+            if hasattr(self, "choose"):
+                # Another play of the same choice (Brann Bronzebeard, "* 2")
+                # waits for the choice that is open, not for itself.
+                choice_callback = target.choice.choice_callback
+            # A partial on a bound method, not a lambda: a deep copy of the
+            # game made while the choice is open copies the action and its
+            # source with it, and the copy resumes in the copy.
+            choice_callback.append(functools.partial(self._trigger, source))
+            return []
+        return super()._trigger(source)
+
     def do(self, source, player, cards):
+        self._callback = self.callback
+        self.callback = []
         if len(cards) == 0:
             return
         log.info("%r choice from %r", player, cards)
         player.choice = self
-        self._callback = self.callback
-        self.callback = []
         self.source = source
+        self.game = source.game
         self.player = player
         self.cards = cards
         self.min_count = 1
@@ -824,18 +970,15 @@ class Choice(TargetedAction):
                 "%r is not a valid choice (one of %r)" % (card, self.cards)
             )
         self.player.choice = None
-        for action in self._callback:
-            self.source.game.trigger(self.source, [action], [self.cards, card])
-        self.callback = self._callback
-        self.trigger_choice_callback()
+        self.trigger_choice_callback(card)
 
 
 class GenericChoice(Choice):
     def choose(self, card):
         super().choose(card)
         for _card in self.cards:
-            if _card is card:
-                if card.type == CardType.HERO_POWER:
+            if _card == card:
+                if _card.type == CardType.HERO_POWER:
                     _card.zone = Zone.PLAY
                 elif len(self.player.hand) < self.player.max_hand_size:
                     _card.zone = Zone.HAND
@@ -845,20 +988,25 @@ class GenericChoice(Choice):
                 _card.discard()
 
 
+class ChoiceTarget(Choice):
+    pass
+
+
 class CopyDeathrattleBuff(TargetedAction):
     """
     Copy the deathrattles from a card onto the target
     """
 
     TARGET = ActionArg()
-    Buff = ActionArg()
+    BUFF = ActionArg()
+    OTHER = ActionArg()
 
     def get_target_args(self, source, target):
-        buff = self._args[1]
-        buff = source.controller.card(buff, source=source)
+        ret = super().get_target_args(source, target)
+        buff = ret[0][0]
         buff.tags[GameTag.DEATHRATTLE] = True
-        buff.source = source
-        return [buff]
+        ret[0] = buff
+        return ret
 
     def create_buff(self, source):
         buff = self._args[1]
@@ -867,22 +1015,26 @@ class CopyDeathrattleBuff(TargetedAction):
         buff.source = source
         return buff
 
-    def do(self, source, target, buff):
-        log.info("%r copy deathrattle from %r by %r", source, target, buff)
-        if target.has_deathrattle:
-            for deathrattle in target.deathrattles:
-                source.additional_deathrattles.append(deathrattle)
-            buff.apply(source)
-            for entity in target.buffs:
-                if not entity.has_deathrattle:
-                    continue
-                new_buff = self.create_buff(source)
-                if hasattr(entity, "store_card"):
-                    new_buff.store_card = entity.store_card
-                for deathrattle in entity.deathrattles:
-                    new_buff.additional_deathrattles.append(deathrattle)
-                new_buff.apply(source)
-        source.game.manager.targeted_action(self, source, target, buff)
+    def do(self, source, target, buff, other=None):
+        minions = other if other else source
+        if not isinstance(minions, list):
+            minions = [minions]
+        for minion in minions:
+            log.info("%r copy deathrattle from %r by %r", minion, target, buff)
+            if target.has_deathrattle:
+                for deathrattle in target.deathrattles:
+                    minion.additional_deathrattles.append(deathrattle)
+                buff.apply(minion)
+                for entity in target.buffs:
+                    if not entity.has_deathrattle:
+                        continue
+                    new_buff = self.create_buff(source)
+                    if hasattr(entity, "store_card"):
+                        new_buff.store_card = entity.store_card
+                    for deathrattle in entity.deathrattles:
+                        new_buff.additional_deathrattles.append(deathrattle)
+                    new_buff.apply(minion)
+            source.game.manager.targeted_action(self, source, target, buff, other)
 
 
 class Counter(TargetedAction):
@@ -890,9 +1042,12 @@ class Counter(TargetedAction):
     Counter a card, making it unplayable.
     """
 
+    TARGET = ActionArg()
+
     def do(self, source, target):
         target.cant_play = True
         source.game.manager.targeted_action(self, source, target)
+        self.broadcast(source, EventListener.AFTER, target)
 
 
 class Predamage(TargetedAction):
@@ -904,7 +1059,12 @@ class Predamage(TargetedAction):
     AMOUNT = IntArg()
 
     def do(self, source, target, amount):
+        amount += target.incoming_damage_adjustment
         amount <<= target.incoming_damage_multiplier
+        if source.type == CardType.SPELL:
+            amount <<= target.incoming_damage_multiplier_from_spell
+        if target.heavily_armored:
+            amount = min(amount, 1)
         target.predamage = amount
         if amount:
             self.broadcast(source, EventListener.ON, target, amount)
@@ -925,9 +1085,6 @@ class PutOnTop(TargetedAction):
         if not isinstance(cards, list):
             cards = [cards]
 
-        if cards:
-            target.shuffle_deck()
-
         for card in cards:
             if card.controller != target:
                 card.zone = Zone.SETASIDE
@@ -936,7 +1093,35 @@ class PutOnTop(TargetedAction):
                 log.info("Put(%r) fails because %r's deck is full", card, target)
                 continue
             card.zone = Zone.DECK
-            card, card.controller.deck[-1] = card.controller.deck[-1], card
+            target.deck.remove(card)
+            target.deck.append(card)
+            source.game.manager.targeted_action(self, source, target, card)
+
+
+class PutOnBottom(TargetedAction):
+    """
+    Put card on deck bottom
+    """
+
+    TARGET = ActionArg()
+    CARD = CardArg()
+
+    def do(self, source, target, cards):
+        log.info("%r put on %s's deck bottom", cards, target)
+        if not isinstance(cards, list):
+            cards = [cards]
+
+        for card in cards:
+            if card.controller != target:
+                card.zone = Zone.SETASIDE
+                card.controller = target
+            if card.zone != Zone.DECK and len(target.deck) >= target.max_deck_size:
+                log.info("Put(%r) fails because %r's deck is full", card, target)
+                continue
+            card._summon_index = 0
+            card.zone = Zone.DECK
+            target.deck.remove(card)
+            target.deck.insert(0, card)
             source.game.manager.targeted_action(self, source, target, card)
 
 
@@ -952,7 +1137,13 @@ class Damage(TargetedAction):
         if not amount:
             amount = target.predamage
         amount = target._hit(amount)
+        lifesteal_source = (
+            source if getattr(source, "lifesteal_damage", False) else None
+        )
+        if source.type == CardType.ENCHANTMENT and lifesteal_source is None:
+            source = source.owner
         target.predamage = 0
+        target.damaged_source = source
         if (
             source.type == CardType.MINION or source.type == CardType.HERO
         ) and source.stealthed:
@@ -962,18 +1153,27 @@ class Damage(TargetedAction):
         if amount:
             # check hasattr: some sources of damage are game or player (like fatigue)
             # weapon damage itself after hero attack, but does not trigger lifesteal
-            if (
-                hasattr(source, "lifesteal")
-                and source.lifesteal
-                and source.type != CardType.WEAPON
+            if lifesteal_source is None and getattr(source, "lifesteal", False):
+                lifesteal_source = source
+            if lifesteal_source is not None and not (
+                source.type == CardType.WEAPON and target is source
             ):
-                source.heal(source.controller.hero, amount)
+                player = lifesteal_source.controller
+                if player.lifesteal_damages_opposing_hero:
+                    source.game.queue_actions(
+                        player, [Hit(player.opponent.hero, amount)]
+                    )
+                else:
+                    source.game.queue_actions(
+                        lifesteal_source, [Heal(player.hero, amount)]
+                    )
             self.broadcast(source, EventListener.ON, target, amount, source)
             # poisonous can not destroy hero
             if (
                 hasattr(source, "poisonous")
                 and source.poisonous
-                and (target.type != CardType.HERO and source.type != CardType.WEAPON)
+                and target.type != CardType.HERO
+                and not (source.type == CardType.WEAPON and target is source)
             ):
                 target.destroy()
             if (
@@ -983,15 +1183,41 @@ class Damage(TargetedAction):
                 and target.type != CardType.WEAPON
                 and target.health < 0
             ):
-                if source.type == CardType.HERO:
-                    actions = source.controller.weapon.get_actions("overkill")
-                else:
-                    actions = source.get_actions("overkill")
-                if actions:
-                    source.game.trigger(source, actions, event_args=None)
+                for entity in source.entities:
+                    actions = entity.get_actions("overkill", target)
+                    if actions:
+                        source.game.trigger(entity, actions, event_args=None)
+
+            if (
+                hasattr(source, "has_honorable_kill")
+                and source.has_honorable_kill
+                and source.controller.current_player
+                and target.type != CardType.WEAPON
+                and target.health == 0
+            ):
+                for entity in source.entities:
+                    actions = entity.get_actions("honorable_kill", target)
+                    if actions:
+                        source.game.trigger(entity, actions, event_args=None)
+
+            if target.type == CardType.MINION:
+                if target.has_frenzy:
+                    source.game.queue_actions(source, [Frenzy(target, amount)])
+            if (
+                target.type == CardType.HERO
+                and target.controller is source.controller.opponent
+            ):
+                source.controller.damage_dealt_to_enemy_hero_this_turn += amount
             target.damaged_this_turn += amount
+            if target.controller != source.game.current_player:
+                target.damaged_on_opponent_turn += amount
+            if target.type == CardType.HERO:
+                target.controller.hero_health_changed_this_turn += 1
+                if target.game.current_player == target.controller:
+                    target.controller.hero_health_changed_on_own_turn += 1
             if source.type == CardType.HERO_POWER:
                 source.controller.hero_power_damage_this_game += amount
+            self.broadcast(source, EventListener.AFTER, target, amount, source)
         return amount
 
 
@@ -1004,17 +1230,23 @@ class Deathrattle(TargetedAction):
         if not target.has_deathrattle:
             return
 
+        if source.controller.cant_trigger_deathrattle:
+            log.info(
+                "Deathrattle cannot be triggered because cant_trigger_deathrattle is True"
+            )
+            return
+
         for entity in target.entities:
             source.game.manager.targeted_action(self, source, target)
+            repeat = target.controller.extra_deathrattles or (
+                getattr(target, "extra_granted_deathrattles", False)
+                and entity is not target
+            )
             for deathrattle in entity.deathrattles:
-                if callable(deathrattle):
-                    actions = deathrattle(entity)
-                else:
-                    actions = deathrattle
-                source.game.queue_actions(entity, actions)
-
-                if target.controller.extra_deathrattles:
-                    log.info("Triggering deathrattles for %r again", target)
+                for _ in range(2 if repeat else 1):
+                    actions = (
+                        deathrattle(entity) if callable(deathrattle) else deathrattle
+                    )
                     source.game.queue_actions(entity, actions)
 
 
@@ -1040,6 +1272,10 @@ class Battlecry(TargetedAction):
             arg = _eval_card(source, arg)[0]
         return [arg]
 
+    @staticmethod
+    def repeat_arcane_spell(source, card, action_name, target):
+        source.game.main_power(source, card.get_actions(action_name), target)
+
     def has_extra_battlecries(self, player, card):
         # Brann Bronzebeard
         if player.extra_battlecries and card.has_battlecry:
@@ -1059,10 +1295,13 @@ class Battlecry(TargetedAction):
 
         if card.has_combo and player.combo:
             log.info("Activating %r combo targeting %r", card, target)
-            actions = card.get_actions("combo")
+            action_name = "combo"
+        elif card.has_outcast and card.play_outcast:
+            log.info("Activating %r outcast targeting %r", card, target)
+            action_name = "outcast"
         else:
             log.info("Activating %r action targeting %r", card, target)
-            actions = card.get_actions("play")
+            action_name = "play"
 
         if card.battlecry_requires_target() and not target:
             log.info("%r requires a target for its battlecry. Will not trigger.")
@@ -1070,10 +1309,25 @@ class Battlecry(TargetedAction):
 
         source.game.manager.targeted_action(self, source, card, target)
         source.target = target
-        source.game.main_power(source, actions, target)
+        source.game.main_power(source, card.get_actions(action_name), target)
+
+        if (
+            card.type == CardType.SPELL
+            and card.spell_school == SpellSchool.ARCANE
+            and player.arcane_spells_cast_twice
+        ):
+            repeat = functools.partial(
+                self.repeat_arcane_spell, source, card, action_name, target
+            )
+            if player.choice:
+                player.choice.choice_callback.append(repeat)
+            else:
+                repeat()
 
         if self.has_extra_battlecries(player, card):
-            source.game.main_power(source, actions, target)
+            # Callable scripts may return generators and depend on the state
+            # after the first battlecry. Invoke the script again for each cast.
+            source.game.main_power(source, card.get_actions(action_name), target)
 
         if card.overload:
             source.game.queue_actions(card, [Overload(player, card.overload)])
@@ -1091,7 +1345,20 @@ class ExtraBattlecry(Battlecry):
                 target = source.game.random.choice(source.play_targets)
             source.requirements = old_requirements
 
-        return super().do(source, card, target)
+        if source == "GIL_820" and card == "GIL_820":
+            return
+
+        if card.battlecry_requires_target() and not target:
+            log.info("%r requires a target for its battlecry. Will not trigger.")
+            return
+
+        source.target = target
+        old_target = card.target
+        card.target = target
+        actions = card.get_actions("play")
+        source.game.manager.targeted_action(self, source, card, target)
+        source.game.main_power(source, actions, target)
+        card.target = old_target
 
 
 class PlayHeroPower(TargetedAction):
@@ -1113,6 +1380,8 @@ class Destroy(TargetedAction):
     Destroy character targets.
     """
 
+    TARGET = ActionArg()
+
     def do(self, source, target):
         if getattr(target, "dormant", False) and target.zone == Zone.PLAY:
             log.info("%r is dormant cannot be destroyed", target)
@@ -1121,6 +1390,7 @@ class Destroy(TargetedAction):
             #  If the card is in PLAY, it is instead scheduled to be destroyed
             # It will be moved to the graveyard on the next Death event
             log.info("%r marks %r for imminent death", source, target)
+            target.destroyed_source = source
             target.to_be_destroyed = True
             source.game.manager.targeted_action(self, source, target)
         else:
@@ -1137,6 +1407,8 @@ class Discard(TargetedAction):
     Discard card targets in a player's hand
     """
 
+    TARGET = ActionArg()
+
     def do(self, source, target):
         self.broadcast(source, EventListener.ON, target)
         log.info("Discarding %r", target)
@@ -1149,13 +1421,13 @@ class Discard(TargetedAction):
             source.game.cheat_action(target, actions)
 
 
-class Discover(TargetedAction):
+class Discover(Choice):
     """
     Opens a generic choice for three random cards matching a filter.
     """
 
     TARGET = ActionArg()
-    CARDS = CardArg()
+    CARDS = ActionArg()
     CARD = CardArg()
 
     def get_target_args(self, source, target):
@@ -1166,43 +1438,21 @@ class Discover(TargetedAction):
             # use card class for neutral hero classes
             discover_class = source.data.card_class
         else:
-            # use random class for neutral hero classes with neutral cards
-            discover_class = random_class()
+            # use starting hero class for neutral hero classes
+            discover_class = target.starting_hero.data.card_class
         if "card_class" in self._args[1].filters:
             picker = self._args[1] * 3
             return [picker.evaluate(source)]
         picker = self._args[1] * 3
-        picker = picker.copy_with_weighting(1, card_class=CardClass.NEUTRAL)
-        picker = picker.copy_with_weighting(1, card_class=discover_class)
-        return [picker.evaluate(source)]
-
-    def do(self, source, target, cards):
-        log.info("%r discovers %r for %s", source, cards, target)
-        self.cards = cards
-        player = source.controller
-        player.choice = self
-        self._callback = self.callback
-        self.callback = []
-        self.player = player
-        self.source = source
-        self.target = target
-        self.cards = cards
-        self.min_count = 1
-        self.max_count = 1
-        source.game.manager.targeted_action(self, source, target, cards)
-
-    def choose(self, card):
-        if card not in self.cards:
-            raise InvalidAction(
-                "%r is not a valid choice (one of %r)" % (card, self.cards)
-            )
-        self.player.choice = None
-        for action in self._callback:
-            self.source.game.trigger(
-                self.source, [action], [self.target, self.cards, card]
-            )
-        self.callback = self._callback
-        self.trigger_choice_callback()
+        picker.filters["card_class"] = [discover_class, CardClass.NEUTRAL]
+        cards = picker.evaluate(source)
+        if len(cards) == 0:
+            picker = self._args[1] * 3
+            # When discover random secret
+            discover_class = source.data.card_class
+            picker.filters["card_class"] = [discover_class, CardClass.NEUTRAL]
+            cards = picker.evaluate(source)
+        return [cards]
 
 
 class Draw(TargetedAction):
@@ -1233,17 +1483,22 @@ class Draw(TargetedAction):
         if len(target.hand) >= target.max_hand_size:
             log.info("%s overdraws and loses %r!", target, card)
             card.discard()
+            source.controller.cards_drawn_this_turn += 1
+            source.game.manager.targeted_action(self, source, target, card)
+            self.broadcast(source, EventListener.ON, target, card, source)
         else:
             log.info("%s draws %r", target, card)
             card.zone = Zone.HAND
             card.turn_drawn = source.game.turn
             source.controller.cards_drawn_this_turn += 1
             source.game.manager.targeted_action(self, source, target, card)
+            self.broadcast(source, EventListener.ON, target, card, source)
             if source.game.step > Step.BEGIN_MULLIGAN:
                 # Proc the draw script, but only if we are past mulligan
                 actions = card.get_actions("draw")
+                if card.casts_when_drawn:
+                    actions += (Destroy(SELF), Draw(CONTROLLER), Battlecry(SELF, None))
                 source.game.cheat_action(card, actions)
-            self.broadcast(source, EventListener.ON, target, card, source)
 
         return [card]
 
@@ -1252,6 +1507,8 @@ class Fatigue(TargetedAction):
     """
     Hit a player with a tick of fatigue
     """
+
+    TARGET = ActionArg()
 
     def do(self, source, target):
         if target.cant_fatigue:
@@ -1269,6 +1526,8 @@ class ForceDraw(TargetedAction):
     """
     Draw card targets into their owners hand
     """
+
+    TARGET = ActionArg()
 
     def do(self, source, target):
         target.draw()
@@ -1296,8 +1555,10 @@ class FullHeal(TargetedAction):
     Fully heal character targets.
     """
 
+    TARGET = ActionArg()
+
     def do(self, source, target):
-        source.heal(target, target.max_health)
+        return source.game.queue_actions(source, [Heal(target, target.max_health)])
 
 
 class GainArmor(TargetedAction):
@@ -1310,8 +1571,20 @@ class GainArmor(TargetedAction):
 
     def do(self, source, target, amount):
         target.armor += amount
+        target.controller.armor_gained_this_game += amount
         source.game.manager.targeted_action(self, source, target, amount)
         self.broadcast(source, EventListener.ON, target, amount)
+
+
+class LoseArmor(TargetedAction):
+    """Lose up to \\a amount Armor (never below 0, and not an Armor gained)."""
+
+    TARGET = ActionArg()
+    AMOUNT = IntArg()
+
+    def do(self, source, target, amount):
+        target.armor = max(0, target.armor - amount)
+        source.game.manager.targeted_action(self, source, target, amount)
 
 
 class GainMana(TargetedAction):
@@ -1378,7 +1651,7 @@ class Give(TargetedAction):
     """
 
     TARGET = ActionArg()
-    CARD = CardArg()
+    CARD = ActionArg()
 
     def do(self, source, target, cards):
         log.info("Giving %r to %s", cards, target)
@@ -1387,6 +1660,9 @@ class Give(TargetedAction):
             # Support Give on multiple cards at once (eg. Echo of Medivh)
             cards = [cards]
         for card in cards:
+            if card.controller != target:
+                card.zone = Zone.SETASIDE
+                card.controller = target
             if len(target.hand) >= target.max_hand_size:
                 log.info("Give(%r) fails because %r's hand is full", card, target)
                 continue
@@ -1421,19 +1697,26 @@ class HitExcessDamage(TargetedAction):
 
     TARGET = ActionArg()
     AMOUNT = IntArg()
+    EXCEDSS_AMOUNT = IntArg()
 
-    def do(self, source, target, amount):
+    def get_target_args(self, source, target):
+        amount = _eval_card(source, self._args[1])
+        while hasattr(amount, "__iter__"):
+            if len(amount) == 0:
+                amount = None
+            else:
+                amount = amount[0]
         amount = source.get_damage(amount, target)
+        excess_amount = 0
+        if target.health < amount:
+            excess_amount = amount - target.health
+        return [amount, excess_amount]
+
+    def do(self, source, target, amount, excess_amount):
         if amount:
             source.game.manager.targeted_action(self, source, target, amount)
-            if target.health >= amount:
-                source.game.queue_actions(source, [Predamage(target, amount)])
-                return 0
-            else:
-                excess_amount = amount - target.health
-                source.game.queue_actions(source, [Predamage(target, amount)])
-                return excess_amount
-        return 0
+            source.game.queue_actions(source, [Predamage(target, amount)])
+        return excess_amount
 
 
 class Heal(TargetedAction):
@@ -1448,6 +1731,8 @@ class Heal(TargetedAction):
         if source.controller.healing_as_damage:
             return source.game.queue_actions(source.controller, [Hit(target, amount)])
 
+        if getattr(target, "cant_be_healed", False):
+            return
         amount = source.get_heal(amount, target)
         amount = min(amount, target.damage)
         if amount:
@@ -1457,7 +1742,12 @@ class Heal(TargetedAction):
             source.game.manager.targeted_action(self, source, target, amount)
             self.queue_broadcast(self, (source, EventListener.ON, target, amount))
             target.healed_this_turn += amount
+            source.controller.healed_this_turn += amount
             source.controller.healed_this_game += amount
+            if target.type == CardType.HERO:
+                target.controller.hero_health_changed_this_turn += 1
+                if target.game.current_player == target.controller:
+                    target.controller.hero_health_changed_on_own_turn += 1
 
 
 class ManaThisTurn(TargetedAction):
@@ -1514,6 +1804,14 @@ class Morph(TargetedAction):
         return [card]
 
     def do(self, source, target, card):
+        if (
+            target.zone == Zone.PLAY
+            and card.type == CardType.MINION
+            and not target.ignore_scripts
+            and getattr(target.data.scripts, "summon_instead_of_transform", False)
+        ):
+            source.game.queue_actions(source, [Summon(target.controller, card)])
+            return target
         log.info("Morphing %r into %r", target, card)
         target_zone = target.zone
         if card.zone != target_zone:
@@ -1521,9 +1819,20 @@ class Morph(TargetedAction):
             card._summon_index = target.zone_position
             # In-place morph is OK, eg. in the case of Lord Jaraxxus
             card.zone = target_zone
-        target.clear_buffs()
+        if target_zone == Zone.HAND:
+            for buff in target.buffs:
+                buff.owner = card
+            card.buffs[:0] = target.buffs
+            target.buffs.clear()
+        else:
+            target.clear_buffs()
         target.zone = Zone.SETASIDE
         target.morphed = card
+        card.cards_played_when_holding = target.cards_played_when_holding[:]
+        card.infuse = 0 if target.has_infuse else target.infuse
+        card.copied_from = getattr(target, "copied_from", None)
+        card.copied_from_controller = getattr(target, "copied_from_controller", None)
+        card.turn_drawn = target.turn_drawn
         source.game.manager.targeted_action(self, source, target, card)
         return card
 
@@ -1541,9 +1850,37 @@ class FillMana(TargetedAction):
         source.game.manager.targeted_action(self, source, target, amount)
 
 
+class SpendCorpses(TargetedAction):
+    TARGET = ActionArg()
+    AMOUNT = IntArg()
+
+    def get_targets(self, source):
+        players = []
+        for player in super().get_targets(source):
+            (amount,) = self.get_target_args(source, player)
+            if 0 < amount <= player.corpses:
+                players.append(player)
+        return players
+
+    def do(self, source, target, amount):
+        target.corpses -= amount
+        target.corpses_spent_this_game += amount
+        source.game.manager.targeted_action(self, source, target, amount)
+        return amount
+
+
+class GainCorpses(TargetedAction):
+    TARGET = ActionArg()
+    AMOUNT = IntArg()
+
+    def do(self, source, target, amount):
+        target.corpses += amount
+        source.game.manager.targeted_action(self, source, target, amount)
+
+
 class Retarget(TargetedAction):
     TARGET = ActionArg()
-    CARD = CardArg()
+    NEW_TARGET = CardArg()
 
     def do(self, source, target, new_target):
         if not new_target:
@@ -1568,10 +1905,15 @@ class Reveal(TargetedAction):
     Reveal secret targets.
     """
 
+    TARGET = ActionArg()
+
     def do(self, source, target):
+        if target.controller.cant_reveal_secrets:
+            return
         log.info("Revealing %r", target)
         if target.zone == Zone.SECRET and target.data.secret:
             self.broadcast(source, EventListener.ON, target)
+            target.triggered_secret = True
             target.zone = Zone.GRAVEYARD
         source.game.manager.targeted_action(self, source, target)
 
@@ -1600,14 +1942,17 @@ class SetTags(TargetedAction):
     TARGET = ActionArg()
     TAGS = ActionArg()
 
-    def do(self, source, target, tags):
-        if isinstance(tags, dict):
-            for tag, value in tags.items():
-                target.tags[tag] = _eval_card(source, value)[0]
-        else:
-            for tag in tags:
-                target.tags[tag] = True
-        self.broadcast(source, EventListener.AFTER, target)
+    def do(self, source, target, tags_list):
+        for tags in tags_list:
+            if isinstance(tags, dict):
+                for tag, value in tags.items():
+                    value = _eval_card(source, value)[0]
+                    target.tags[tag] = value
+                    self.broadcast(source, EventListener.AFTER, target, {tag: value})
+            else:
+                for tag in tags:
+                    target.tags[tag] = True
+                    self.broadcast(source, EventListener.AFTER, target, {tag: True})
 
 
 class UnsetTags(TargetedAction):
@@ -1618,23 +1963,35 @@ class UnsetTags(TargetedAction):
     TARGET = ActionArg()
     TAGS = ActionArg()
 
-    def do(self, source, target, tags):
-        for tag in tags:
-            target.tags[tag] = False
+    def do(self, source, target, tags_list):
+        for tags in tags_list:
+            for tag in tags:
+                target.tags[tag] = False
 
 
 class GetTag(TargetedAction):
     TARGET = ActionArg()
-    TAG = ActionArg()
+    TAG = CardArg()
 
     def do(self, source, target, tag):
         return target.tags[tag]
+
+
+class AddTag(TargetedAction):
+    TARGET = ActionArg()
+    TAG = CardArg()
+    AMOUNT = IntArg()
+
+    def do(self, source, target, tag, amount):
+        target.tags[tag] += amount
 
 
 class Silence(TargetedAction):
     """
     Silence minion targets.
     """
+
+    TARGET = ActionArg()
 
     def do(self, source, target):
         log.info("Silencing %r", self)
@@ -1659,7 +2016,11 @@ class Summon(TargetedAction):
     """
 
     TARGET = ActionArg()
-    CARD = CardArg()
+    CARD = ActionArg()
+
+    def _event_class(self):
+        # Summon subclasses must also notify ordinary Summon listeners.
+        return Summon
 
     def _broadcast(self, entity, source, at, *args):
         # Prevent cards from triggering off their own summon
@@ -1668,18 +2029,19 @@ class Summon(TargetedAction):
         return super()._broadcast(entity, source, at, *args)
 
     def get_summon_index(self, source_index):
-        return source_index + 1
+        return source_index + self._summon_count
 
     def do(self, source, target, cards):
         log.info("%s summons %r", target, cards)
         if not isinstance(cards, list):
             cards = [cards]
+        self._summon_count = getattr(self, "_summon_count", 0)
 
         for card in cards:
-            if not card.is_summonable():
-                continue
             if card.controller != target:
                 card.controller = target
+            if not card.is_summonable():
+                continue
             # Poisoned Blade
             if (
                 card.controller.weapon
@@ -1689,17 +2051,26 @@ class Summon(TargetedAction):
             ):
                 continue
             if card.zone != Zone.PLAY:
-                if source.type == CardType.MINION:
+                if card._summon_index is None and source.type in (
+                    CardType.MINION,
+                    CardType.LOCATION,
+                ):
                     if source.zone == Zone.PLAY:
                         source_index = source.controller.field.index(source)
+                        self._summon_count += 1
                         card._summon_index = self.get_summon_index(source_index)
                     elif source.zone == Zone.GRAVEYARD:
                         card._summon_index = getattr(source, "_dead_position", None)
                         if card._summon_index is not None:
                             card._summon_index += cards.index(card)
                 card.zone = Zone.PLAY
-            if card.type == CardType.MINION and Race.TOTEM in card.races:
-                card.controller.times_totem_summoned_this_game += 1
+            if card.type == CardType.MINION:
+                if Race.TOTEM in card.races:
+                    card.controller.times_totem_summoned_this_game += 1
+                if Race.PIRATE in card.races:
+                    card.controller.times_pirate_summoned_this_game += 1
+                if Race.BEAST in card.races:
+                    card.controller.times_beast_summoned_this_game += 1
             source.game.manager.targeted_action(self, source, target, card)
             self.queue_broadcast(self, (source, EventListener.ON, target, card))
             self.broadcast(source, EventListener.AFTER, target, card)
@@ -1709,10 +2080,49 @@ class Summon(TargetedAction):
 
 class SummonBothSides(Summon):
     TARGET = ActionArg()
-    CARD = CardArg()
+    CARD = ActionArg()
 
     def get_summon_index(self, source_index):
-        return source_index + ((self.trigger_index + 1) % 2)
+        return source_index + (self._summon_count % 2)
+
+
+class SummonLeft(Summon):
+    TARGET = ActionArg()
+    CARD = ActionArg()
+
+    def get_summon_index(self, source_index):
+        return source_index
+
+
+class SummonRightOf(Summon):
+    """
+    Summon right of a given minion of the field, whatever the source is (a
+    spell, or a minion that is not that one): Power Word: Replicate, Oracle of
+    Elune (A120, A217, D-108). With no such minion on the field, at the far right.
+    """
+
+    TARGET = ActionArg()
+    CARD = ActionArg()
+    NEIGHBOR = CardArg()
+
+    def get_summon_index(self, source_index):
+        return self._index
+
+    def do(self, source, target, cards, neighbor):
+        if not isinstance(cards, list):
+            cards = [cards]
+        field = target.field
+        if not neighbor:
+            self._index = len(field)
+        elif neighbor.zone == Zone.PLAY:
+            self._index = field.index(neighbor) + 1
+        elif neighbor.zone == Zone.GRAVEYARD:
+            self._index = getattr(neighbor, "_dead_position", None)
+        else:
+            self._index = len(field)
+        for card in cards:
+            card._summon_index = self._index
+        return super().do(source, target, cards)
 
 
 class SummonCustomMinion(TargetedAction):
@@ -1721,7 +2131,7 @@ class SummonCustomMinion(TargetedAction):
     """
 
     TARGET = ActionArg()
-    CARD = CardArg()
+    CARD = ActionArg()
     COST = IntArg()
     ATK = IntArg()
     HEALTH = IntArg()
@@ -1752,7 +2162,7 @@ class Shuffle(TargetedAction):
     """
 
     TARGET = ActionArg()
-    CARD = CardArg()
+    CARD = ActionArg()
 
     def do(self, source, target, cards):
         log.info("%r shuffles into %s's deck", cards, target)
@@ -1774,14 +2184,7 @@ class Shuffle(TargetedAction):
 
 class Swap(TargetedAction):
     TARGET = ActionArg()
-    OTHER = ActionArg()
-
-    def get_target_args(self, source, target):
-        other = self.eval(self._args[1], source)
-        if not other:
-            return (None,)
-        assert len(other) == 1
-        return [other[0]]
+    OTHER = CardArg()
 
     def clear_buff(self, target, old_zone):
         if old_zone == Zone.PLAY and target.zone not in (
@@ -1796,6 +2199,9 @@ class Swap(TargetedAction):
 
     def do(self, source, target, other):
         if other is not None:
+            if target.zone == Zone.GRAVEYARD:
+                target._summon_index = target._dead_position
+                target.zone = Zone.PLAY
             other._summon_index = target.zone_position - 1
             target._summon_index = other.zone_position - 1
             target_old_zone = target.zone
@@ -1832,18 +2238,28 @@ class Steal(TargetedAction):
 
     def do(self, source, target, controller):
         log.info("%s takes control of %r", controller, target)
+        if (
+            target.type == CardType.MINION
+            and target.zone == Zone.PLAY
+            and target.controller is not controller
+            and not controller.minion_slots
+        ):
+            return source.game.queue_actions(source, [Destroy(target)])
         zone = target.zone
         target.zone = Zone.SETASIDE
         target.controller = controller
         target.turns_in_play = 0  # To ensure summoning sickness
         target.zone = zone
         source.game.manager.targeted_action(self, source, target, controller)
+        return target
 
 
 class UnlockOverload(TargetedAction):
     """
     Unlock the target player's overload, both current and owed.
     """
+
+    TARGET = ActionArg()
 
     def do(self, source, target):
         log.info("%s overload gets cleared", target)
@@ -1878,8 +2294,9 @@ class CastSpell(TargetedAction):
     Cast a spell target random
     """
 
-    SPELL = CardArg()
-    SPELL_TARGET = CardArg()
+    TARGET = ActionArg()
+    SPELL_TARGET = ActionArg()
+    requires_active_source = True
 
     def get_target_args(self, source, target):
         ret = super().get_target_args(source, target)
@@ -1892,17 +2309,29 @@ class CastSpell(TargetedAction):
         return source.game.random.choice(card.targets)
 
     def do(self, source, card, targets):
-        if source.type == CardType.MINION and (
-            source.dead or source.silenced or source.zone != Zone.PLAY
+        if (
+            self.requires_active_source
+            and source.type == CardType.MINION
+            and (source.dead or source.silenced or source.zone != Zone.PLAY)
         ):
             return
 
-        player = source.controller
+        if card.data.secret and not card.is_summonable():
+            return
+
+        player = card.controller
         old_choice = player.choice
         player.choice = None
 
         if card.twinspell:
-            source.game.queue_actions(card, [Give(player, card.twinspell_copy)])
+            source.game.queue_actions(
+                card, [Give(card.controller, card.twinspell_copy)]
+            )
+        if card.data.choose_cards and not card.choose_cards:
+            card.choose_cards.extend(
+                player.card(card_id, source=card, parent=card)
+                for card_id in card.data.choose_cards
+            )
         if card.must_choose_one:
             card = source.game.random.choice(card.choose_cards)
         for target in targets:
@@ -1940,6 +2369,13 @@ class CastSpellTargetsEnemiesIfPossible(CastSpell):
         return source.game.random.choice(card.targets)
 
 
+class CastSpellTargetsSelfIfPossible(CastSpell):
+    def choose_target(self, source, card):
+        if source in card.targets:
+            return source
+        return source.game.random.choice(card.targets)
+
+
 class Evolve(TargetedAction):
     """
     Transform your minions into random minions that cost (\a amount) more
@@ -1949,7 +2385,7 @@ class Evolve(TargetedAction):
     AMOUNT = IntArg()
 
     def do(self, source, target, amount):
-        cost = target.cost + amount
+        cost = max(0, target.cost + amount)
         card_set = RandomMinion(cost=cost).find_cards(source)
         if card_set:
             card = source.game.random.choice(card_set)
@@ -1965,7 +2401,20 @@ class ExtraAttack(TargetedAction):
 
     def do(self, source, target):
         log.info("%s gets an extra attack change.", target)
-        target.num_attacks -= 1
+        target.additional_attacks += 1
+        source.game.manager.targeted_action(self, source, target)
+
+
+class ExtraAttackOnlyMinion(TargetedAction):
+    """
+    Get target an extra attack change only for minions
+    """
+
+    TARGET = ActionArg()
+
+    def do(self, source, target):
+        log.info("%s gets an extra attack change only for minions.", target)
+        target.additional_attacks_only_minion += 1
         source.game.manager.targeted_action(self, source, target)
 
 
@@ -1975,21 +2424,20 @@ class SwapStateBuff(TargetedAction):
     """
 
     TARGET = ActionArg()
-    OTHER = ActionArg()
-    BUFF = ActionArg()
+    OTHER = CardArg()
+    BUFF = CardArg()
 
     def do(self, source, target, other, buff):
         log.info("swap state %s and %s", target, other)
         if not target or not other:
             return
-        other = other[0]
-        buff1 = source.controller.card(buff, source=source)
+        buff1 = buff
         buff1.source = source
         buff1._xcost = other.cost
         if other.type == CardType.MINION:
             buff1._xatk = other.atk
             buff1._xhealth = other.health
-        buff2 = source.controller.card(buff, source=source)
+        buff2 = source.controller.card(buff.id, source=source)
         buff2.source = source
         buff2._xcost = target.cost
         if target.type == CardType.MINION:
@@ -2006,8 +2454,8 @@ class CopyStateBuff(TargetedAction):
     """
 
     TARGET = ActionArg()
-    OTHER = ActionArg()
-    BUFF = ActionArg()
+    OTHER = CardArg()
+    BUFF = CardArg()
 
     def do(self, source, target, buff):
         target = target
@@ -2021,19 +2469,20 @@ class CopyStateBuff(TargetedAction):
 
 class SetStateBuff(TargetedAction):
     """
-    Set target state, buff on self
+    Set target state, buff on target
     """
 
     TARGET = ActionArg()
-    OTHER = ActionArg()
-    BUFF = ActionArg()
+    OTHER = CardArg()
+    BUFF = CardArg()
 
-    def do(self, source, target, buff):
+    def do(self, source, target, other, buff):
         target = target
         buff = source.controller.card(buff, source=source)
         buff.source = source
-        buff._xatk = source.atk
-        buff._xhealth = source.health
+        buff._xcost = other.cost
+        buff._xatk = other.atk
+        buff._xhealth = other.health
         buff.apply(target)
         source.game.manager.targeted_action(self, source, target, buff)
 
@@ -2076,16 +2525,14 @@ class MultipleChoice(TargetedAction):
             raise InvalidAction(
                 "%r is not a valid choice (one of %r)" % (card, self.cards)
             )
+        self.choosed_cards.append(card)
+        lens = len(self.choosed_cards)
+        if lens < self.choose_times:
+            getattr(self, f"do_step{lens+1}")()
         else:
-            self.choosed_cards.append(card)
-            lens = len(self.choosed_cards)
-            if lens < self.choose_times:
-                getattr(self, f"do_step{lens+1}")()
-            else:
-                self.player.choice = None
-                self.done()
-                self.callback = self._callback
-                self.trigger_choice_callback()
+            self.player.choice = None
+            self.done()
+            self.trigger_choice_callback(self.choosed_cards)
 
 
 class GameStart(GameAction):
@@ -2099,16 +2546,22 @@ class GameStart(GameAction):
         self.broadcast(source, EventListener.ON)
 
 
-class Adapt(TargetedAction):
+class Adapt(Choice):
     """
     Adapt target
     """
 
     TARGET = ActionArg()
-    CARDS = CardArg()
+    CARDS = ActionArg()
     CARD = CardArg()
 
+    def get_targets(self, source):
+        return [source.controller]
+
     def get_target_args(self, source, target):
+        self.adapt_targets = _eval_card(source, self._args[0])
+        if not self.adapt_targets:
+            return [[]]
         choices = [
             "UNG_999t10",
             "UNG_999t2",
@@ -2125,27 +2578,15 @@ class Adapt(TargetedAction):
         cards = [source.controller.card(card, source=source) for card in cards]
         return [cards]
 
-    def do(self, source, target, cards):
-        log.info("%r adapts %r for %s", source, cards, target)
-        self.cards = cards
-        player = source.controller
-        player.choice = self
-        self.player = player
-        self.source = source
-        self.target = target
-        self.cards = cards
-        self.min_count = 1
-        self.max_count = 1
-        source.game.manager.targeted_action(self, source, target, cards)
-
     def choose(self, card):
         if card not in self.cards:
             raise InvalidAction(
                 "%r is not a valid choice (one of %r)" % (card, self.cards)
             )
         self.player.choice = None
-        self.source.game.trigger(self.source, (Battlecry(card, self.target),), None)
-        self.trigger_choice_callback()
+        for target in self.adapt_targets:
+            self.source.game.trigger(self.source, (Battlecry(card, target),), None)
+        self.trigger_choice_callback(card)
 
 
 class AddProgress(TargetedAction):
@@ -2157,16 +2598,12 @@ class AddProgress(TargetedAction):
     CARD = CardArg()
     AMOUNT = IntArg()
 
-    def do(self, source, target, card, amount=1):
+    def do(self, source, target, card=None, amount=1):
         log.info("%r add progress from %r", target, card)
         if not target:
             return
         target.add_progress(card, amount)
         source.game.manager.targeted_action(self, source, target, card, amount)
-        if target.progress >= target.progress_total:
-            source.game.trigger(target, target.get_actions("reward"), event_args=None)
-            if target.data.quest or target.data.sidequest:
-                target.zone = Zone.GRAVEYARD
 
 
 class ClearProgress(TargetedAction):
@@ -2174,16 +2611,40 @@ class ClearProgress(TargetedAction):
     Clear Progress for target
     """
 
+    TARGET = ActionArg()
+
     def do(self, source, target):
         log.info("%r clear progress", target)
         target.clear_progress()
         source.game.manager.targeted_action(self, source, target)
 
 
+class Reward(GameAction):
+    """
+    Reward
+    """
+
+    CARDS = ActionArg()
+
+    def do(self, source, cards):
+        source.game.manager.game_action(self, source, cards)
+        for card in cards:
+            if not card.is_card or not card.finished:
+                return
+            log.info("%r is finished", card)
+            if card.zone == Zone.SECRET:
+                card.zone = Zone.GRAVEYARD
+                card.destroy()
+            source.game.trigger(card, card.get_actions("reward"), event_args=None)
+            card.clear_progress()
+
+
 class LosesDivineShield(TargetedAction):
     """
     Losses Divine Shield
     """
+
+    TARGET = ActionArg()
 
     def do(self, source, target):
         target.divine_shield = False
@@ -2196,6 +2657,8 @@ class Remove(TargetedAction):
     Remove character targets
     """
 
+    TARGET = ActionArg()
+
     def do(self, source, target):
         target.zone = Zone.REMOVEDFROMGAME
         source.game.manager.targeted_action(self, source, target)
@@ -2207,6 +2670,8 @@ class Replay(TargetedAction):
     Now only for Tess Greymane (GIL_598)
     """
 
+    TARGET = ActionArg()
+
     def do(self, source, target):
         source.game.manager.targeted_action(self, source, target)
         if target.type == CardType.SPELL:
@@ -2216,6 +2681,8 @@ class Replay(TargetedAction):
 
 
 class Invoke(TargetedAction):
+    TARGET = ActionArg()
+
     def do(self, source, galakrond):
         source.game.manager.targeted_action(self, source, galakrond)
         source.controller.invoke_counter += 1
@@ -2231,12 +2698,15 @@ class Invoke(TargetedAction):
 
 
 class Awaken(TargetedAction):
+    TARGET = ActionArg()
+
     def do(self, source, target):
         if not target.dormant:
             return
         target.dormant = False
         target.turns_in_play = 0
         source.game.manager.targeted_action(self, source, target)
+        self.broadcast(source, EventListener.ON, target, source)
         actions = target.get_actions("awaken")
         if actions:
             source.game.trigger(target, actions, event_args=None)
@@ -2250,3 +2720,259 @@ class Dormant(TargetedAction):
         target.dormant = True
         target.dormant_turns += amount
         source.game.manager.targeted_action(self, source, target, amount)
+
+
+class AwakenSooner(TargetedAction):
+    TARGET = ActionArg()
+    AMOUNT = IntArg()
+
+    def do(self, source, target, amount):
+        if not target.dormant:
+            return
+        target.dormant_turns = max(0, target.dormant_turns - amount)
+        source.game.manager.targeted_action(self, source, target, amount)
+        if target.dormant_turns == 0:
+            source.game.queue_actions(source, [Awaken(target)])
+
+
+class SwapDecks(GameAction):
+    """
+    Swap decks between two players
+    """
+
+    def do(self, source):
+        game = source.game
+        player1 = game.player1
+        player2 = game.player2
+        player1.deck, player2.deck = player2.deck, player1.deck
+        for card in player1.deck:
+            card.controller = player1
+        for card in player2.deck:
+            card.controller = player2
+
+
+class SwapHands(GameAction):
+    """
+    Swap hands between two players
+    """
+
+    def do(self, source):
+        game = source.game
+        player1 = game.player1
+        player2 = game.player2
+        player1.hand, player2.hand = player2.hand, player1.hand
+        for card in player1.hand:
+            card.controller = player1
+        for card in player2.hand:
+            card.controller = player2
+
+
+class Corrupt(TargetedAction):
+    """
+    Corrupt target
+    """
+
+    TARGET = ActionArg()
+
+    def get_corrupt_card(self, source, target):
+        corrupt_card = getattr(target, "corrupt_card", None)
+        if isinstance(corrupt_card, str):
+            return source.controller.card(corrupt_card)
+        if callable(corrupt_card):
+            return corrupt_card(target)
+        return None
+
+    def do(self, source, target):
+        corrupt_card = self.get_corrupt_card(source, target)
+        if not corrupt_card:
+            return
+        source.game.queue_actions(source, [Morph(target, corrupt_card)])
+        source.game.manager.targeted_action(self, source, target)
+        return corrupt_card
+
+
+class Spellburst(TargetedAction):
+    """
+    Spellburst
+    """
+
+    TARGET = CardArg()
+    SPELL = CardArg()
+
+    def do(self, source, target, spell):
+        if (
+            not target.has_spellburst
+            or target.zone != Zone.PLAY
+            or target.dead
+            or getattr(target, "dormant", False)
+        ):
+            log.info("%r does not have spellburst", target)
+            return
+
+        actions = target.get_actions("spellburst", spell)
+        target.has_spellburst = False
+        source.game.queue_actions(target, actions, event_args=[target, spell])
+        source.game.manager.targeted_action(self, source, target, spell)
+
+
+class Frenzy(TargetedAction):
+    """
+    Frenzy
+    """
+
+    TARGET = CardArg()
+    AMOUNT = IntArg()
+
+    def do(self, source, target, amount):
+        if not target.has_frenzy or target.dead:
+            log.info("%s does not have frenzy or is dead", target)
+            return
+
+        actions = target.get_actions("frenzy", amount)
+        source.game.queue_actions(target, actions, event_args=[target, amount])
+        target.has_frenzy = False
+        source.game.manager.targeted_action(self, source, target)
+
+
+class Trade(GameAction):
+    """
+    Trade
+    """
+
+    TARGET = CardArg()
+
+    def do(self, source, target):
+        player = target.controller
+        if len(player.deck) == 0:
+            log.info("%s does not have a card to trade", player)
+            return
+        player.pay_cost(player, 1)
+        target.zone = Zone.SETASIDE
+        self.broadcast(source, EventListener.ON, target)
+        self._complete(source, target)
+
+    def _complete(self, source, target):
+        player = target.controller
+        if player.choice:
+            player.choice.choice_callback.append(
+                functools.partial(self._complete, source, target)
+            )
+            return
+        player.draw()
+        target._summon_index = source.game.random.randint(0, len(player.deck))
+        target.zone = Zone.DECK
+        source.game.manager.targeted_action(self, source, target)
+        actions = target.get_actions("trade")
+        if actions:
+            source.game.trigger(target, actions, event_args=None)
+
+
+class Dredge(Choice):
+    """
+    Dredge
+    """
+
+    TARGET = CardArg()
+    CARDS = ActionArg()
+    CARD = ActionArg()
+
+    def get_target_args(self, source, player):
+        cards = player.deck[:3]
+        return [cards]
+
+    def choose(self, card):
+        if card not in self.cards:
+            raise InvalidAction(
+                "%r is not a valid choice (one of %r)" % (card, self.cards)
+            )
+        self.player.choice = None
+        card.put_on_top()
+        self.trigger_choice_callback(card)
+
+
+class DredgeOpponent(Dredge):
+    """
+    Dredge opponent
+    """
+
+    TARGET = CardArg()
+    CARDS = ActionArg()
+    CARD = ActionArg()
+
+    def get_target_args(self, source, player):
+        cards = player.opponent.deck[:3]
+        return [cards]
+
+
+class GiveAbyssalCurse(Give):
+    """
+    Give Abyssal Curse
+    """
+
+    TARGET = CardArg()
+    CARD = ActionArg()
+
+    def get_target_args(self, source, player):
+        player.times_abyssal_curse += 1
+        abyssal_curse = player.card("TSC_955t", source=source)
+        abyssal_curse.data_num_1 = player.times_abyssal_curse
+        return [abyssal_curse]
+
+
+class Infuse(TargetedAction):
+    """
+    Infuse
+    """
+
+    TARGET = ActionArg()
+
+    def get_infuse_card(self, source, target):
+        infuse_card = getattr(target, "infuse_card", None)
+        if isinstance(infuse_card, str):
+            return source.controller.card(infuse_card)
+        if callable(infuse_card):
+            return infuse_card(target)
+        return None
+
+    def do(self, source, target):
+        infuse_card = self.get_infuse_card(source, target)
+        if not infuse_card:
+            return
+        log.info("Infusing target: %s morphing into: %s", target, infuse_card)
+        if target.zone != Zone.HAND:
+            copy_buffs(source, target, infuse_card)
+        source.game.queue_actions(source, [Morph(target, infuse_card)])
+        source.game.manager.targeted_action(self, source, target)
+
+
+class ActivateLocation(GameAction):
+    LOCATION = CardArg()
+    TARGET = CardArg()
+
+    def do(self, source, location, target):
+        log.info("Activating location: %s with target: %s", location, target)
+        source.game.manager.game_action(self, source, location, target)
+        self.broadcast(source, EventListener.ON, location, target)
+
+        location.target = target
+        source.game.action_start(BlockType.PLAY, location, 0, target)
+        actions = location.get_actions("activate")
+        source.game.manager.targeted_action(self, source, location, target)
+        source.game.main_power(location, actions, target)
+        source.game.action_end(BlockType.PLAY, location)
+        location.target = None
+        location.cooldown = 2
+        location.durability -= 1
+        if location.durability <= 0:
+            source.game.queue_actions(location, [Destroy(location)])
+
+        self.broadcast(source, EventListener.AFTER, location, target)
+
+
+class RefreshLocation(TargetedAction):
+    LOCATION = CardArg()
+
+    def do(self, source, location):
+        log.info("Refreshing location: %s", location)
+        location.cooldown = 0
+        source.game.manager.targeted_action(self, source, location)

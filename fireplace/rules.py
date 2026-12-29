@@ -5,8 +5,13 @@ Base game rules (events, etc)
 from .cards.utils import *
 
 
-HEAVILY_ARMORED = [Predamage(SELF, lambda i: i > 1).on(Predamage(SELF, 1))]
-
-
 class WeaponRules:
     base_events = [Attack(FRIENDLY_HERO).after(Hit(SELF, 1))]
+
+
+class SigilRules:
+    base_events = [OWN_TURN_BEGIN.on(Destroy(SELF))]
+
+
+class ObjectiveRules:
+    base_events = [OWN_TURN_END.on(AddProgress(SELF))]

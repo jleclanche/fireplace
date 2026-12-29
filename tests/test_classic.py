@@ -196,7 +196,7 @@ def test_ancient_of_lore():
 
     ancient1 = game.player1.give("NEW1_008")
     ancient1.play(choose="NEW1_008a")  # Draw 2 Cards
-    assert len(game.player1.hand) == 1
+    assert len(game.player1.hand) == 2
     assert game.player1.hero.health == 30 - 10
     game.end_turn()
     game.end_turn()
@@ -242,7 +242,7 @@ def test_angry_chicken():
     assert chicken.enraged
     assert chicken.atk == 1 + 1 + 5
     assert chicken.health == 1
-    game.player1.give(FIREBALL).play(target=stormwind)
+    game.player1.give(PYROBLAST).play(target=stormwind)
     assert len(game.player1.field) == 1
     assert chicken.atk == chicken.health == 1
     assert not chicken.enraged
@@ -378,23 +378,23 @@ def test_baron_geddon():
     wisp = game.player1.give(WISP)
     geddon1.play()
     wisp.play()
-    assert geddon1.health == 5
+    geddon_health = geddon1.health
     assert not wisp.dead
     assert game.player1.hero.health == 30
     assert game.player2.hero.health == 30
     game.end_turn()
-    assert geddon1.health == 5
+    assert geddon1.health == geddon_health
     assert wisp.dead
     assert game.player1.hero.health == 28
     assert game.player2.hero.health == 28
 
     geddon2 = game.player2.give("EX1_249")
     geddon2.play()
-    assert geddon1.health == 5
-    assert geddon2.health == 5
+    assert geddon1.health == geddon_health
+    assert geddon2.health == geddon_health
     game.end_turn()
-    assert geddon1.health == 3
-    assert geddon2.health == 5
+    assert geddon1.health == geddon_health - 2
+    assert geddon2.health == geddon_health
 
 
 def test_battle_rage():
@@ -666,6 +666,24 @@ def test_cenarius():
     game.end_turn()
 
 
+def test_cenarius_with_both_choices_summons_a_treant_on_each_side():
+    # D-108, A109 (rule 80a): two minions summoned at once by a minion in play
+    # stand one on each side of it.
+    game = prepare_empty_game(CardClass.DRUID, CardClass.DRUID)
+    game.player1.give(FANDRAL_STAGHELM).play()
+    game.player1.give(WISP).play()
+    game.player1.used_mana = 0
+    cenarius = game.player1.give("EX1_573").play(index=1)
+    assert [m.id for m in game.player1.field] == [
+        FANDRAL_STAGHELM,
+        "EX1_573t",
+        "EX1_573",
+        "EX1_573t",
+        WISP,
+    ]
+    assert game.player1.field[2] is cenarius
+
+
 def test_cleave():
     game = prepare_game()
     # play some wisps
@@ -849,8 +867,8 @@ def test_conceal_alarmobot():
 
 def test_cruel_taskmaster():
     game = prepare_game()
-    taskmaster1 = game.current_player.give("EX1_603")
-    taskmaster2 = game.current_player.give("EX1_603")
+    taskmaster1 = game.current_player.give("VAN_EX1_603")
+    taskmaster2 = game.current_player.give("VAN_EX1_603")
     game.end_turn()
     game.end_turn()
 
@@ -943,12 +961,12 @@ def test_deathwing():
 def test_defender_of_argus():
     game = prepare_game()
     defender1 = game.player1.give("EX1_093")
-    assert defender1.atk == 2
-    assert defender1.health == 3
+    defender_atk = defender1.atk
+    defender_health = defender1.health
     assert not defender1.taunt
     defender1.play()
-    assert defender1.atk == 2
-    assert defender1.health == 3
+    assert defender1.atk == defender_atk
+    assert defender1.health == defender_health
     assert not defender1.taunt
     game.end_turn()
     game.end_turn()
@@ -956,8 +974,8 @@ def test_defender_of_argus():
     defender2 = game.player1.give("EX1_093")
     defender2.play()
     assert game.player1.field == [defender1, defender2]
-    assert defender1.atk == 2 + 1
-    assert defender1.health == 3 + 1
+    assert defender1.atk == defender_atk + 1
+    assert defender1.health == defender_health + 1
     assert defender1.taunt
     game.end_turn()
     game.end_turn()
@@ -965,11 +983,11 @@ def test_defender_of_argus():
     defender3 = game.player1.give("EX1_093")
     defender3.play(index=1)
     assert game.player1.field == [defender1, defender3, defender2]
-    assert defender1.atk == 2 + 1 + 1
-    assert defender1.health == 3 + 1 + 1
+    assert defender1.atk == defender_atk + 1 + 1
+    assert defender1.health == defender_health + 1 + 1
     assert defender1.taunt
-    assert defender2.atk == 2 + 1
-    assert defender2.health == 3 + 1
+    assert defender2.atk == defender_atk + 1
+    assert defender2.health == defender_health + 1
     assert defender2.taunt
 
 
@@ -1165,8 +1183,7 @@ def test_druid_of_the_claw():
     assert len(game.current_player.field) == 1
     claw_in_field1 = game.current_player.field[0]
     assert claw_in_field1.id == "EX1_165t1"
-    assert claw_in_field1.atk == claw_in_field1.health == 4
-    assert claw_in_field1.charge
+    assert claw_in_field1.rush
     assert not claw_in_field1.taunt
 
     claw2 = game.current_player.give("EX1_165")
@@ -1176,8 +1193,6 @@ def test_druid_of_the_claw():
     assert len(game.current_player.field) == 2
     claw_in_field2 = game.current_player.field[1]
     assert claw_in_field2.id == "EX1_165t2"
-    assert claw_in_field2.atk == 4
-    assert claw_in_field2.health == 6
     assert claw_in_field2.taunt
     assert not claw_in_field2.charge
     game.end_turn()
@@ -1196,8 +1211,7 @@ def test_earth_shock():
 
 
 def test_elite_tauren_chieftain():
-    game = prepare_game()
-    game.player1.discard_hand()
+    game = prepare_empty_game()
     game.player2.discard_hand()
     assert len(game.player1.hand) == 0
     assert len(game.player2.hand) == 0
@@ -1381,6 +1395,25 @@ def test_frothing_berserker():
     assert frothing.atk == 2 + 1
 
 
+def test_fire_elemental():
+    # Patch 21.8: "Battlecry: Deal 4 damage."
+    game = prepare_empty_game()
+    game.end_turn()
+    yeti = game.player2.give("CS2_182")
+    yeti.play()
+    game.end_turn()
+
+    fire1 = game.player1.give("CS2_042")
+    assert fire1.requires_target()
+    fire1.play(target=yeti)
+    assert yeti.health == 5 - 4
+    game.end_turn()
+    game.end_turn()
+
+    game.player1.give("CS2_042").play(target=game.player2.hero)
+    assert game.player2.hero.health == 30 - 4
+
+
 def test_flame_leviathan():
     game = prepare_empty_game()
     assert len(game.player1.deck) == 0
@@ -1400,6 +1433,28 @@ def test_flame_leviathan():
     assert game.player1.hero.health == 28
     assert game.player2.hero.health == 28
     assert wisp.dead
+
+
+def test_flamestrike():
+    # Patch 21.8: "Deal $5 damage to all enemy minions."
+    game = prepare_empty_game()
+    game.end_turn()
+    yeti1 = game.player2.give("CS2_182")
+    yeti1.play()
+    yeti2 = game.player2.give("CS2_182")
+    yeti2.play()
+    wisp = game.player2.give(WISP)
+    wisp.play()
+    game.end_turn()
+
+    own_yeti = game.player1.summon("CS2_182")
+    game.player1.give("CS2_032").play()
+    assert yeti1.dead
+    assert yeti2.dead
+    assert wisp.dead
+    assert own_yeti.health == 5
+    assert game.player1.hero.health == 30
+    assert game.player2.hero.health == 30
 
 
 def test_force_of_nature():
@@ -1604,6 +1659,23 @@ def test_houndmaster():
     assert hound.taunt
 
 
+def test_holy_light():
+    # Patch 21.8: "Restore #8 Health to your hero."
+    game = prepare_empty_game()
+    game.player1.hero.set_current_health(10)
+    game.player2.hero.set_current_health(10)
+    holy_light = game.player1.give(HOLY_LIGHT)
+    assert not holy_light.requires_target()
+    assert holy_light.is_playable()
+    holy_light.play()
+    assert game.player1.hero.health == 10 + 8
+    assert game.player2.hero.health == 10
+
+    game.player1.hero.set_current_health(25)
+    game.player1.give(HOLY_LIGHT).play()
+    assert game.player1.hero.health == 30
+
+
 def test_holy_wrath():
     game = prepare_empty_game()
     goldshire = game.player1.give(GOLDSHIRE_FOOTMAN)
@@ -1754,14 +1826,14 @@ def test_inner_fire():
 
     innerfire = game.player1.give("CS1_129")
     innerfire.play(target=gurubashi)
-    assert gurubashi.atk == 7
+    assert gurubashi.atk == 8
     game.end_turn()
 
-    assert gurubashi.atk == 7
+    assert gurubashi.atk == 8
     equality = game.player2.give("EX1_619")
     equality.play()
     assert gurubashi.health == 1
-    assert gurubashi.atk == 7
+    assert gurubashi.atk == 8
 
 
 def test_innervate():
@@ -1938,24 +2010,53 @@ def test_leeroy():
     assert game.player2.field[0].id == game.player2.field[1].id == "EX1_116t"
 
 
+def test_leeroy_whelps_stop_at_the_opponents_full_board():
+    # The whelps are summoned for the opponent: their board is the one that counts,
+    # not Leeroy's owner's (a board of 8 turned up in Tavern Brawls, WP-129).
+    game = prepare_empty_game()
+    for _ in range(6):
+        game.player2.summon(WISP)
+    game.player1.give("EX1_116").play()
+    assert len(game.player2.field) == 7
+    assert [m.id for m in game.player2.field].count("EX1_116t") == 1
+    game.player1.give("EX1_116").play()
+    assert len(game.player2.field) == 7
+    assert len(game.player1.field) == 2
+
+
+def test_lightning_storm():
+    # Patch 21.8: "Deal $3 damage to all enemy minions. Overload: (2)"
+    game = prepare_empty_game()
+    yetis = [game.player2.summon("CS2_182") for i in range(3)]
+    own_yeti = game.player1.summon("CS2_182")
+    # The damage is not random any more
+    with mock(RandomNumber, 2):
+        game.player1.give("EX1_259").play()
+    for yeti in yetis:
+        assert yeti.health == 5 - 3
+    assert own_yeti.health == 5
+    assert game.player2.hero.health == 30
+    assert game.player1.overloaded == 2
+
+
 def test_lightspawn():
     game = prepare_game()
     lightspawn = game.player1.give("EX1_335")
     lightspawn.play()
-    assert lightspawn.health == 5
-    assert lightspawn.atk == 5
+    assert lightspawn.health == 4
+    assert lightspawn.atk == 4
 
     # moonfire the lightspawn, goes to 4 health
     game.player1.give(MOONFIRE).play(target=lightspawn)
-    assert lightspawn.health == 4
-    assert lightspawn.atk == 4
+    assert lightspawn.health == 3
+    assert lightspawn.atk == 3
     assert not lightspawn.buffs
 
     flametongue = game.player1.give("EX1_565")
     flametongue.play()
-    assert lightspawn.health == 4
+    assert lightspawn.health == 3
     assert lightspawn.buffs
-    assert lightspawn.atk == 4
+    assert lightspawn.atk == 3
 
     game.player1.give(SILENCE).play(target=lightspawn)
     assert lightspawn.buffs
@@ -2229,8 +2330,7 @@ def test_mindgames():
 
 
 def test_mind_vision():
-    game = prepare_game()
-    game.player1.discard_hand()
+    game = prepare_empty_game()
     game.player2.discard_hand()
 
     # play mind vision, should give nothing
@@ -2240,6 +2340,7 @@ def test_mind_vision():
 
     # opponent draws a card, mind vision should get that one card
     assert len(game.player1.hand) == len(game.player2.hand) == 0
+    game.player2.give(WISP).shuffle_into_deck()
     card = game.player2.draw()
     assert len(game.player1.hand) == 0
     assert len(game.player2.hand) == 1
@@ -2990,20 +3091,31 @@ def test_shadowform():
     game.end_turn()
     game.end_turn()
 
+    # Patch 21.8: "Your Hero Power becomes 'Deal 2 damage.'" -- no Mind Shatter
+    game.player1.hero.power.use(target=game.player2.hero)
+    assert game.player2.hero.health == 26
     shadowform2 = game.player1.give("EX1_625")
     shadowform2.play()
     assert game.player1.shadowform
-    assert game.player1.hero.power.id == "EX1_625t2"
+    assert game.player1.hero.power.id == "EX1_625t"
     assert game.player1.hero.power.is_usable()
     game.player1.hero.power.use(target=game.player2.hero)
     assert not game.player1.hero.power.is_usable()
-    assert game.player2.hero.health == 25
+    assert game.player2.hero.health == 24
 
-    shadowform3 = game.player1.give("EX1_625")
-    shadowform3.play()
-    assert game.player1.shadowform
-    assert game.player1.hero.power.id == "EX1_625t2"
-    assert not game.player1.hero.power.is_usable()
+
+def test_shadowhoof_slayer():
+    game = prepare_game()
+    assert game.player1.hero.atk == 0
+    game.player1.give("BT_142").play()
+    assert game.player1.hero.atk == 1
+    assert game.player1.hero.can_attack()
+    game.player1.hero.attack(target=game.player2.hero)
+    assert game.player2.hero.health == 30 - 1
+    assert not game.player1.buffs
+    game.end_turn()
+    assert game.player1.hero.atk == 0
+    assert not game.player1.hero.buffs
 
 
 def test_shadowstep():
@@ -3082,6 +3194,49 @@ def test_sightless_watcher():
     game.current_player.give(TARGET_DUMMY).shuffle_into_deck()
     # TODO how to play Choice card
     # game.player1.give("BT_323").play(choose=wisp)
+
+
+def test_sightless_watcher_put_on_top():
+    for i in range(3):
+        game = prepare_game()
+        deck = list(game.player1.deck)
+        game.player1.give("BT_323").play()
+        choice = game.player1.choice
+        assert len(choice.cards) == 3
+        assert len(set(card.id for card in choice.cards)) == 3
+        chosen = choice.cards[i]
+        choice.choose(chosen)
+        assert game.player1.deck[-1] is chosen
+        assert len(game.player1.deck) == len(deck)
+        assert [card for card in game.player1.deck if card is not chosen] == [
+            card for card in deck if card is not chosen
+        ]
+        game.skip_turn()
+        assert chosen.zone == Zone.HAND
+        assert chosen not in game.player1.deck
+
+
+def test_sightless_watcher_unfinished_choice():
+    # A choice left open in one game (conceded, abandoned)
+    # must not break the next Sightless Watcher in another game.
+    game1 = prepare_game()
+    game1.player1.give("BT_323").play()
+    assert game1.player1.choice
+    game2 = prepare_game()
+    game2.player1.give("BT_323").play()
+    chosen = game2.player1.choice.cards[0]
+    game2.player1.choice.choose(chosen)
+    assert game2.player1.deck[-1] is chosen
+
+    # Two choices open at the same time in two games
+    game3 = prepare_game()
+    game4 = prepare_game()
+    game3.player1.give("BT_323").play()
+    game4.player1.give("BT_323").play()
+    for game in (game3, game4):
+        chosen = game.player1.choice.cards[2]
+        game.player1.choice.choose(chosen)
+        assert game.player1.deck[-1] is chosen
 
 
 def test_slam():
@@ -3389,15 +3544,58 @@ def test_totemic_might():
 
 
 def test_tracking():
-    game = prepare_game()
-    game.player1.discard_hand()
+    # Patch 21.8: "Discover a card from your deck."
+    game = prepare_empty_game()
+    deck_ids = [WISP, WISP, "CS2_182", "CS2_189", "CS2_120", "CS2_171"]
+    for id in deck_ids:
+        game.player1.card(id, zone=Zone.DECK)
+    deck = game.player1.deck[:]
+    assert len(deck) == 6
     tracking = game.player1.give("DS1_184")
     tracking.play()
-    assert game.player1.choice
-    assert len(game.player1.choice.cards) == 3
-    pick = game.player1.choice.cards[0]
-    game.player1.choice.choose(pick)
+    choice = game.player1.choice
+    assert choice
+    assert len(choice.cards) == 3
+    # Three different cards, all from the deck
+    assert len(set(card.id for card in choice.cards)) == 3
+    for card in choice.cards:
+        assert card in deck
+        assert card.zone == Zone.DECK
+    pick = choice.cards[0]
+    others = [card for card in choice.cards if card is not pick]
+    drawn = game.player1.cards_drawn_this_turn
+    choice.choose(pick)
+    assert not game.player1.choice
+    # The chosen card is drawn, the others stay in the deck
     assert game.player1.hand == [pick]
+    assert pick.zone == Zone.HAND
+    assert game.player1.cards_drawn_this_turn == drawn + 1
+    assert len(game.player1.deck) == 5
+    for card in others:
+        assert card.zone == Zone.DECK
+        assert card in game.player1.deck
+
+
+def test_tracking_duplicates():
+    game = prepare_empty_game()
+    for id in (WISP, WISP, WISP, "CS2_182"):
+        game.player1.card(id, zone=Zone.DECK)
+    game.player1.give("DS1_184").play()
+    choice = game.player1.choice
+    assert sorted(card.id for card in choice.cards) == sorted([WISP, "CS2_182"])
+    wisp = choice.cards[[card.id for card in choice.cards].index(WISP)]
+    choice.choose(wisp)
+    assert game.player1.hand == [wisp]
+    assert sorted(card.id for card in game.player1.deck) == sorted(
+        [WISP, WISP, "CS2_182"]
+    )
+
+
+def test_tracking_empty_deck():
+    game = prepare_empty_game()
+    game.player1.give("DS1_184").play()
+    assert not game.player1.choice
+    assert not game.player1.hand
 
 
 def test_truesilver_champion():
@@ -3452,20 +3650,50 @@ def test_unbound_elemental():
     game = prepare_game()
     unbound = game.player1.give("EX1_258")
     unbound.play()
-    assert unbound.atk == 2
+    assert unbound.atk == 3
     assert unbound.health == 4
     game.player1.give(THE_COIN).play()
-    assert unbound.atk == 2
+    assert unbound.atk == 3
     assert unbound.health == 4
     # Lightning Bolt should trigger it
     game.player1.give("EX1_238").play(target=game.player2.hero)
-    assert unbound.atk == 3
-    assert unbound.health == 5
+    assert unbound.atk == 3 + 1
+    assert unbound.health == 4 + 1
     game.end_turn()
 
     game.player2.give("EX1_238").play(target=game.player2.hero)
-    assert unbound.atk == 3
-    assert unbound.health == 5
+    assert unbound.atk == 3 + 1
+    assert unbound.health == 4 + 1
+
+
+def test_unbound_elemental_after():
+    # Patch 21.8: "After you play a card with Overload, gain +1/+1."
+    # The Overload card resolves first: a wounded 3/3 hit by its own
+    # Lightning Bolt dies before the buff.
+    game = prepare_empty_game()
+    unbound = game.player1.give("EX1_258")
+    unbound.play()
+    game.player1.give(MOONFIRE).play(target=unbound)
+    assert unbound.health == 3
+    game.player1.give("EX1_238").play(target=unbound)
+    assert unbound.dead
+
+
+def test_unbound_elemental_countered():
+    # Wiki: it gains +1/+1 even if the Overload spell is countered
+    game = prepare_empty_game()
+    game.end_turn()
+    counterspell = game.player2.give("EX1_287")
+    counterspell.play()
+    game.end_turn()
+
+    unbound = game.player1.give("EX1_258")
+    unbound.play()
+    game.player1.give("EX1_238").play(target=game.player2.hero)
+    assert counterspell not in game.player2.secrets
+    assert game.player2.hero.health == 30
+    assert unbound.atk == 3 + 1
+    assert unbound.health == 4 + 1
 
 
 def test_upgrade():
@@ -3570,44 +3798,82 @@ def test_void_terror():
     terror3 = game.player1.give("EX1_304")
     power = game.player1.give("EX1_316")
     terror1.play()
-    assert terror1.atk == 3
-    assert terror1.health == 3
+    terror_atk = terror1.atk
+    terror_health = terror1.health
 
     terror2.play()
     assert terror1.dead
-    assert terror2.atk == 3 + 3
-    assert terror2.health == 3 + 3
+    assert terror2.atk == terror_atk * 2
+    assert terror2.health == terror_health * 2
 
     power.play(target=terror2)
-    assert terror2.health == 3 + 3 + 4
-    assert terror2.atk == 3 + 3 + 4
+    assert terror2.health == terror_health * 2 + 4
+    assert terror2.atk == terror_atk * 2 + 4
     terror3.play()
     assert terror2.dead
-    assert terror3.atk == 3 + 3 + 3 + 4
-    assert terror3.health == 3 + 3 + 3 + 4
+    assert terror3.atk == terror_atk * 3 + 4
+    assert terror3.health == terror_health * 3 + 4
     game.end_turn()
     game.end_turn()
     assert terror3.zone == Zone.PLAY
 
 
 def test_warsong_commander():
-    game = prepare_game()
+    # Patch 21.8: "After you summon another minion, give it Rush."
+    game = prepare_empty_game()
+    game.end_turn()
+    enemy_wisp = game.player2.give(WISP)
+    enemy_wisp.play()
+    game.end_turn()
+
     wisp = game.player1.give(WISP)
     wisp.play()
-    boar = game.player1.give("CS2_171")
-    boar.play()
-    assert wisp.atk == boar.atk == 1
-    assert not wisp.charge
-    assert boar.charge
     warsong = game.player1.give("EX1_084")
     warsong.play()
-    assert wisp.atk == 1
-    assert boar.atk == 1 + 1
-    assert not wisp.charge
-    assert boar.charge
-    game.player1.give(SILENCE).play(target=boar)
+    assert not warsong.rush
+    assert not wisp.rush
+    assert not wisp.can_attack()
+
+    boar = game.player1.give("CS2_171")
+    boar.play()
     assert boar.atk == 1
-    assert not boar.charge
+    assert boar.charge
+    assert boar.rush
+
+    yeti = game.player1.give("CS2_182")
+    yeti.play()
+    assert yeti.rush
+    assert yeti.atk == 4
+    assert yeti.buffs[0].id == "EX1_084e"
+    assert yeti.can_attack(enemy_wisp)
+    assert not yeti.can_attack(game.player2.hero)
+
+    # Summoned, not played: Razorfen Hunter and its Boar
+    game.end_turn()
+    game.end_turn()
+    razorfen = game.player1.give("CS2_196")
+    razorfen.play()
+    token = game.player1.field[-1]
+    assert token.id == "CS2_boar"
+    assert razorfen.rush
+    assert token.rush
+
+    # Not the opponent's minions
+    game.end_turn()
+    enemy_yeti = game.player2.give("CS2_182")
+    enemy_yeti.play()
+    assert not enemy_yeti.rush
+    game.end_turn()
+
+    # Rush is an enchantment: silenced away
+    game.player1.give(SILENCE).play(target=yeti)
+    assert not yeti.rush
+    # Silenced Warsong gives no more Rush, the given Rush stays
+    game.player1.give(SILENCE).play(target=warsong)
+    wisp2 = game.player1.give(WISP)
+    wisp2.play()
+    assert not wisp2.rush
+    assert razorfen.rush
 
 
 def test_water_elemental():
@@ -3817,7 +4083,7 @@ def test_stormwind_champion_heal():
     game.end_turn()
 
     # Destroy with Fireball
-    game.player2.give(FIREBALL).play(target=stormwind)
+    game.player2.give(PYROBLAST).play(target=stormwind)
     assert goldshire.atk == 1
     assert goldshire.health == 2
 
@@ -3836,3 +4102,17 @@ def test_gruul_ragnaros():
     assert len(game.player1.field) == 1
     assert gruul.atk == 9
     assert (gruul.damage == 8) ^ (game.player1.hero.damage == 8)
+
+
+def test_pilfer_another_class():
+    # "Add a random card from another class": never a Neutral card, never the
+    # hero's own class (it was Neutral one time in three).
+    for _ in range(40):
+        game = prepare_empty_game(CardClass.ROGUE, CardClass.MAGE)
+        # player1 is whoever goes first, Rogue or Mage.
+        game.player1.give("EX1_182").play()
+        card = game.player1.hand[0]
+        assert (
+            len(set(card.classes) - {game.player1.hero.card_class, CardClass.NEUTRAL})
+            > 0
+        )

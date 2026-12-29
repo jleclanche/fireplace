@@ -1,6 +1,5 @@
 from ..utils import *
 
-
 ##
 # Minions
 
@@ -26,7 +25,7 @@ class BT_109t:
 
     # [x]<b>Spell Damage +1</b> <b>Battlecry:</b> Draw 3 spells. ___Reduce
     # their Cost by (3).___
-    play = Draw(CONTROLLER).then(Buff(Draw.CARD, "BT_109te"))
+    play = FORCE_DRAW(SPELL).then(Buff(ForceDraw.TARGET, "BT_109te")) * 3
 
 
 class BT_109te:
@@ -65,7 +64,7 @@ class BT_230:
     def play(self):
         target = self.target
         yield Hit(target, 3)
-        while Dead(SELF).check(target) and target.adjacent_minions:
+        while target.dead and target.adjacent_minions:
             target = self.game.random.choice(target.adjacent_minions)
             yield Deaths()
             yield Hit(target, 3)

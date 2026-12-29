@@ -1,6 +1,5 @@
 from ..utils import *
 
-
 ##
 # Minions
 
@@ -118,7 +117,7 @@ class CS2_031:
 class CS2_032:
     """Flamestrike"""
 
-    play = Hit(ENEMY_MINIONS, 4)
+    play = Hit(ENEMY_MINIONS, 5)
 
 
 class EX1_275:
@@ -156,7 +155,7 @@ class tt_010:
 class EX1_287:
     """Counterspell"""
 
-    secret = Play(OPPONENT, SPELL).on(Reveal(SELF), Counter(Play.CARD))
+    secret = Play(OPPONENT, SPELL).before(Reveal(SELF), Counter(Play.CARD))
 
 
 class EX1_289:
@@ -175,7 +174,7 @@ class EX1_294:
             Reveal(SELF), Summon(CONTROLLER, ExactCopy(Play.CARD))
         ),
         Play(OPPONENT, ID("EX1_323h")).after(
-            Reveal(SELF), Summon(CONTROLLER, "EX1_323")
+            Reveal(SELF), Summon(CONTROLLER, "VAN_EX1_323")
         ),  # :-)
     ]
 

@@ -2,7 +2,6 @@ from collections import defaultdict
 
 from ..utils import *
 
-
 ##
 # Minions
 
@@ -76,12 +75,20 @@ class UNG_060:
     play = Draw(CONTROLLER).then(Give(CONTROLLER, Copy(Draw.CARD)))
 
 
-class UNG_067:
+class UNG_067(QuestRewardProtect):
     """The Caverns Below"""
 
-    progress_total = 5
+    progress_total = 4
     quest = Play(CONTROLLER, MINION).after(AddProgress(SELF, Play.CARD))
     reward = Give(CONTROLLER, "UNG_067t1")
+
+    def progress(self):
+        if not hasattr(self, "card_name_counter"):
+            self.card_name_counter = defaultdict(int)
+        return max(self.card_name_counter.values(), default=0)
+
+    def clear_progress(self):
+        self.card_name_counter = defaultdict(int)
 
     def add_progress(self, card):
         if not hasattr(self, "card_name_counter"):
@@ -106,8 +113,8 @@ class UNG_067t1e:
 
 
 class UNG_067t1e2:
-    atk = SET(4)
-    max_health = SET(4)
+    atk = SET(5)
+    max_health = SET(5)
 
 
 class UNG_823:
@@ -123,8 +130,8 @@ class UNG_856:
     """Hallucination"""
 
     play = Find(ENEMY_HERO - NEUTRAL) & (
-        GenericChoice(CONTROLLER, RandomSpell(card_class=ENEMY_CLASS) * 3)
-    ) | (GenericChoice(CONTROLLER, RandomSpell(card_class=CardClass.ROGUE) * 3))
+        DISCOVER(RandomCollectible(card_class=ENEMY_CLASS))
+    ) | DISCOVER(RandomCollectible(card_class=CardClass.ROGUE))
 
 
 ##

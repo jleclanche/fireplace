@@ -1,6 +1,5 @@
 from ..utils import *
 
-
 ##
 # Minions
 
@@ -14,7 +13,8 @@ class UNG_020:
 class UNG_021:
     """Steam Surger"""
 
-    play = ELEMENTAL_PLAYED_LAST_TURN & Give(CONTROLLER, "UNG_018")
+    powered_up = ELEMENTAL_PLAYED_LAST_TURN
+    play = powered_up & Give(CONTROLLER, "UNG_018")
 
 
 class UNG_027:
@@ -63,7 +63,7 @@ class UNG_024e:
     events = REMOVED_IN_PLAY
 
 
-class UNG_028:
+class UNG_028(QuestRewardProtect):
     """Open the Waygate"""
 
     progress_total = 8

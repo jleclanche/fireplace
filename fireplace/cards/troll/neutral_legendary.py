@@ -1,6 +1,5 @@
 from ..utils import *
 
-
 ##
 # Minions
 
@@ -9,26 +8,23 @@ class TRL_096:
     """Griftah"""
 
     # [x]<b>Battlecry:</b> <b>Discover</b> two cards. Give one to your opponent at random.
-    play = DISCOVER(RandomCollectible()).then(
-        SetTags(SELF, {GameTag.TAG_SCRIPT_DATA_ENT_1: Discover.CARD}),
-        DISCOVER(RandomCollectible()).then(
-            SetTags(SELF, {GameTag.TAG_SCRIPT_DATA_ENT_2: Discover.CARD}),
-            COINFLIP
-            & (
-                Give(CONTROLLER, GetTag(SELF, GameTag.TAG_SCRIPT_DATA_ENT_1)),
-                Give(OPPONENT, GetTag(SELF, GameTag.TAG_SCRIPT_DATA_ENT_2)),
+    play = Discover(CONTROLLER, RandomCollectible()).then(
+        lambda _, *args1: (
+            yield Discover(CONTROLLER, RandomCollectible()).then(
+                lambda _, *args2: (
+                    yield (
+                        COINFLIP
+                        & (
+                            Give(CONTROLLER, args1[Discover.CARD]),
+                            Give(OPPONENT, args2[Discover.CARD]),
+                        )
+                        | (
+                            Give(CONTROLLER, args2[Discover.CARD]),
+                            Give(OPPONENT, args1[Discover.CARD]),
+                        )
+                    )
+                )
             )
-            | (
-                Give(CONTROLLER, GetTag(SELF, GameTag.TAG_SCRIPT_DATA_ENT_2)),
-                Give(OPPONENT, GetTag(SELF, GameTag.TAG_SCRIPT_DATA_ENT_1)),
-            ),
-            UnsetTags(
-                SELF,
-                (
-                    GameTag.TAG_SCRIPT_DATA_ENT_1,
-                    GameTag.TAG_SCRIPT_DATA_ENT_2,
-                ),
-            ),
         ),
     )
 
@@ -56,7 +52,6 @@ class TRL_541t:
     # <b>Casts When Drawn</b> Take 3 damage. After you draw, shuffle two copies of this
     # into your deck.
     play = Hit(FRIENDLY_HERO, 3), Shuffle(CONTROLLER, "TRL_541t") * 2
-    draw = CAST_WHEN_DRAWN
 
 
 class TRL_542:

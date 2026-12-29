@@ -1,14 +1,22 @@
 import operator
 from abc import ABCMeta, abstractmethod
 from enum import IntEnum
+from functools import wraps
 from typing import Any, Callable, Iterable, List, Optional, Set, Union
 
-from hearthstone.enums import CardClass, CardType, GameTag, Race, Rarity, Zone
+from hearthstone.enums import (
+    CardClass,
+    CardType,
+    GameTag,
+    Race,
+    Rarity,
+    SpellSchool,
+    Zone,
+)
 
 from .. import enums
 from ..entity import BaseEntity
-from .lazynum import Attr, LazyValue, OpAttr
-
+from .lazynum import Attr, LazyNum, LazyValue, OpAttr, SpellDamage, SpellHeal
 
 # Type aliases
 SelectorLike = Union["Selector", LazyValue]
@@ -27,8 +35,38 @@ class Selector:
     Medivh, where ordering matters)
     """
 
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        # Inherited implementations have already been wrapped.
+        evaluate = cls.__dict__.get("eval")
+        if evaluate is None:
+            return
+
+        @wraps(evaluate)
+        def wrapper(self, entities, source):
+            if getattr(entities, "type", None) == CardType.GAME:
+                # Old morph objects remain in SETASIDE. Filter the live game
+                # universe before their former types can match selectors.
+                entities = [
+                    entity
+                    for entity in entities
+                    if getattr(entity, "morphed", None) is None
+                ]
+            return Selector._resolve_morphed(evaluate(self, entities, source))
+
+        cls.eval = wrapper
+
+    @staticmethod
+    def _resolve_morphed(entities):
+        result = []
+        for entity in entities:
+            while getattr(entity, "morphed", None) is not None:
+                entity = entity.morphed
+            result.append(entity)
+        return result
+
     def eval(self, entities: List[BaseEntity], source: BaseEntity) -> List[BaseEntity]:
-        return entities
+        return self._resolve_morphed(entities)
 
     def __add__(self, other: SelectorLike) -> "Selector":
         return SetOpSelector(operator.and_, self, other)
@@ -58,7 +96,7 @@ class Selector:
 
     def __getitem__(self, val: Union[int, slice]) -> "Selector":
         if isinstance(val, int):
-            val = slice(val)
+            val = slice(val, val + 1) if val != -1 else slice(-1, None)
         return SliceSelector(self, val)
 
 
@@ -125,12 +163,16 @@ class AttrValue(SelectorEntityValue):
 
 ARMOR = AttrValue(GameTag.ARMOR)
 ATK = AttrValue(GameTag.ATK)
+ORIGIN_ATK = AttrValue("_atk")
 CONTROLLER = AttrValue(GameTag.CONTROLLER)
 MAX_HEALTH = AttrValue(GameTag.HEALTH)
+ORIGIN_MAX_HEALTH = AttrValue("_max_health")
 CURRENT_HEALTH = AttrValue("health")
 CURRENT_DURABILITY = AttrValue("durability")
+CURRENT_PROGRESS = AttrValue(GameTag.QUEST_PROGRESS)
 MIN_HEALTH = AttrValue(GameTag.HEALTH_MINIMUM)
 COST = AttrValue(GameTag.COST)
+ORIGIN_COST = AttrValue("_cost")
 DAMAGE = AttrValue(GameTag.DAMAGE)
 MANA = AttrValue(GameTag.RESOURCES)
 MAX_MANA = AttrValue(GameTag.MAXRESOURCES)
@@ -140,8 +182,14 @@ OVERLOAD_OWED = AttrValue(GameTag.OVERLOAD_OWED)
 CURRENT_MANA = AttrValue("mana")
 NUM_ATTACKS_THIS_TURN = AttrValue(GameTag.NUM_ATTACKS_THIS_TURN)
 DAMAGED_THIS_TURN = AttrValue(enums.DAMAGED_THIS_TURN)
+HEALED_THIS_TURN = AttrValue(enums.HEALED_THIS_TURN)
+DAMAGED_ON_OPPONENT_TURN = AttrValue(enums.DAMAGED_ON_OPPONENT_TURN)
 NUM_ATTACKS = AttrValue("num_attacks")
 MAX_HAND_SIZE = AttrValue("max_hand_size")
+MINION_SLOTS = AttrValue("minion_slots")
+HERO_ATTACKS_THIS_GAME = AttrValue(enums.NUM_HERO_ATTACKS_THIS_GAME)
+DATA_NUM_1 = AttrValue(GameTag.TAG_SCRIPT_DATA_NUM_1)
+DATA_NUM_2 = AttrValue(GameTag.TAG_SCRIPT_DATA_NUM_2)
 
 
 class ComparisonSelector(Selector):
@@ -223,7 +271,16 @@ class SliceSelector(Selector):
         self.slice = slice_val
 
     def eval(self, entities, source):
-        return list(self.child.eval(entities, source)[self.slice])
+        start = self.slice.start
+        stop = self.slice.stop
+        step = self.slice.step
+        if isinstance(start, LazyNum):
+            start = start.evaluate(source)
+        if isinstance(stop, LazyNum):
+            stop = stop.evaluate(source)
+        if isinstance(step, LazyNum):
+            step = step.evaluate(source)
+        return list(self.child.eval(entities, source)[slice(start, stop, step)])
 
     def __repr__(self):
         return "%r[%r]" % (self.child, self.slice)
@@ -286,6 +343,31 @@ class DeDuplicate(Selector):
         return "%s(%r)" % (self.__class__.__name__, self.child)
 
 
+class UniqueRace(Selector):
+    def __init__(self, child: SelectorLike):
+        if isinstance(child, LazyValue):
+            child = LazyValueSelector(child)
+        self.child = child
+
+    def __repr__(self):
+        return "%s(%r)" % (self.__class__.__name__, self.child)
+
+    def eval(self, entities, source):
+        entities = self.child.eval(entities, source)
+        ret = []
+        races = set()
+        for entity in entities:
+            # 双种族暂不考虑
+            if entity.race == Race.INVALID:
+                # A minion without a type is of no "minion type" (N'Zoth, God
+                # of the Deep; Tent Trasher; WP-195).
+                continue
+            if entity.race not in races:
+                races.add(entity.race)
+                ret.append(entity)
+        return ret
+
+
 SELF = FuncSelector(lambda _, source: [source])
 OWNER = FuncSelector(
     lambda entities, source: [source.owner] if hasattr(source, "owner") else []
@@ -310,6 +392,7 @@ def IDS(ids):
 
 TARGET = FuncSelector(lambda entities, source: [source.target])
 ATTACK_TARGET = FuncSelector(lambda entities, source: [source.attack_target])
+CREATOR = FuncSelector(lambda entities, source: [source.creator])
 CREATOR_TARGET = FuncSelector(lambda entities, source: [source.creator.target])
 
 
@@ -342,8 +425,6 @@ class BoardPositionSelector(Selector):
 LEFT_OF = lambda s: BoardPositionSelector(BoardPositionSelector.Direction.LEFT, s)
 RIGHT_OF = lambda s: BoardPositionSelector(BoardPositionSelector.Direction.RIGHT, s)
 ADJACENT = lambda s: LEFT_OF(s) | RIGHT_OF(s)
-SELF_ADJACENT = ADJACENT(SELF)
-TARGET_ADJACENT = ADJACENT(TARGET)
 
 
 class RandomSelector(Selector):
@@ -360,8 +441,13 @@ class RandomSelector(Selector):
 
     def eval(self, entities, source):
         child_entities = self.child.eval(entities, source)
+        count = (
+            self.times.evaluate(source)
+            if isinstance(self.times, LazyValue)
+            else self.times
+        )
         return source.game.random.sample(
-            child_entities, min(len(child_entities), self.times)
+            child_entities, min(len(child_entities), count)
         )
 
     def __mul__(self, other):
@@ -374,8 +460,50 @@ class RandomShuffle(RandomSelector):
         return source.game.random.sample(child_entities, len(child_entities))
 
 
+class PositionSelector(Selector):
+    def __init__(self, child: SelectorLike):
+        if isinstance(child, LazyValue):
+            child = LazyValueSelector(child)
+        self.child = child
+
+
+class LeftmostSelector(PositionSelector):
+    def eval(self, entities, source):
+        child_entities = self.child.eval(entities, source)
+        if len(child_entities) == 0:
+            return []
+        min_position = min(e.zone_position for e in child_entities)
+        return [e for e in child_entities if e.zone_position == min_position]
+
+
+class RightmostSelector(PositionSelector):
+    def eval(self, entities, source):
+        child_entities = self.child.eval(entities, source)
+        if len(child_entities) == 0:
+            return []
+        max_position = max(e.zone_position for e in child_entities)
+        return [e for e in child_entities if e.zone_position == max_position]
+
+
+class OutermostSelector(PositionSelector):
+    def eval(self, entities, source):
+        child_entities = self.child.eval(entities, source)
+        if len(child_entities) == 0:
+            return []
+        min_position = min(e.zone_position for e in child_entities)
+        max_position = max(e.zone_position for e in child_entities)
+        return [
+            e
+            for e in child_entities
+            if e.zone_position == min_position or e.zone_position == max_position
+        ]
+
+
 RANDOM = RandomSelector
 SHUFFLE = RandomShuffle
+LEFTMOST = LeftmostSelector
+RIGHTMOST = RightmostSelector
+OUTERMOST = OutermostSelector
 
 DEAD = FuncSelector(
     lambda entities, source: [e for e in entities if hasattr(e, "dead") and e.dead]
@@ -394,6 +522,13 @@ HIGHEST_COST = lambda sel: (
 )
 LOWEST_COST = lambda sel: (
     RANDOM(sel + (AttrValue(GameTag.COST) == OpAttr(sel, GameTag.COST, min)))
+)
+
+HIGHEST_HEALTH = lambda sel: (
+    RANDOM(sel + (AttrValue("health") == OpAttr(sel, "health", max)))
+)
+LOWEST_HEALTH = lambda sel: (
+    RANDOM(sel + (AttrValue("health") == OpAttr(sel, "health", min)))
 )
 
 
@@ -425,6 +560,52 @@ class Opponent(Controller):
         return entity.controller.opponent
 
 
+class SameId(Selector):
+    def __init__(self, selector):
+        self.selector = selector
+
+    def eval(self, entities, source):
+        if isinstance(self.selector, LazyValue):
+            entity = self.selector.evaluate(source)
+            selector_entities = [entity] if entity else []
+        else:
+            selector_entities = self.selector.eval(source.game, source)
+
+        assert len(selector_entities) == 1
+        entity = selector_entities[0]
+        ret = []
+        for e in entities:
+            if e == entity.id:
+                ret.append(e)
+        return ret
+
+    def __repr__(self):
+        return "%s(%r)" % (self.__class__.__name__, self.selector)
+
+
+class DestroyedBy(Selector):
+    def __init__(self, selector):
+        self.selector = selector
+
+    def eval(self, entities, source):
+        if isinstance(self.selector, LazyValue):
+            entity = self.selector.evaluate(source)
+            selector_entities = [entity] if entity else []
+        else:
+            selector_entities = self.selector.eval(source.game, source)
+
+        assert len(selector_entities) == 1
+        entity = selector_entities[0]
+        ret = []
+        for e in entities:
+            if getattr(e, "destroyed_source", None) is entity:
+                ret.append(e)
+        return ret
+
+    def __repr__(self):
+        return "%s(%r)" % (self.__class__.__name__, self.selector)
+
+
 FRIENDLY = CONTROLLER == Controller()
 ENEMY = CONTROLLER == Opponent()
 
@@ -446,6 +627,9 @@ Race.test = lambda self, entity, *args: (
 )
 Rarity.test = lambda self, entity, *args: (
     entity is not None and self == getattr(entity, "rarity", Rarity.INVALID)
+)
+SpellSchool.test = lambda self, entity, *args: (
+    entity is not None and self == getattr(entity, "spell_school", SpellSchool.NONE)
 )
 Zone.test = lambda self, entity, *args: (entity is not None and self == entity.zone)
 CardClass.test = lambda self, entity, *args: (
@@ -475,6 +659,12 @@ CHOOSE_ONE = EnumSelector(GameTag.CHOOSE_ONE)
 HAS_DISCOVER = EnumSelector(GameTag.DISCOVER)
 LACKEY = EnumSelector(GameTag.MARK_OF_EVIL)
 LIBRAM = EnumSelector(GameTag.LIBRAM)
+OUTCAST = EnumSelector(GameTag.OUTCAST)
+CORRUPT = EnumSelector(GameTag.CORRUPT)
+CORRUPTED = EnumSelector(GameTag.CORRUPTED)
+CORRUPTED_CARD = EnumSelector(GameTag.CORRUPTED_CARD)
+FRENZY = EnumSelector(GameTag.FRENZY)
+SI_7 = EnumSelector(GameTag.SI_7)
 
 ALWAYS_WINS_BRAWLS = AttrValue(enums.ALWAYS_WINS_BRAWLS) == True
 KILLED_THIS_TURN = AttrValue(enums.KILLED_THIS_TURN) == True
@@ -484,8 +674,15 @@ EXHAUSTED = AttrValue(GameTag.EXHAUSTED) == True
 THE_TURN_SUMMONED = AttrValue(GameTag.NUM_TURNS_IN_PLAY) == 0
 TO_BE_DESTROYED = AttrValue("to_be_destroyed") == True
 
+DRUID = EnumSelector(CardClass.DRUID)
+HUNTER = EnumSelector(CardClass.HUNTER)
+MAGE = EnumSelector(CardClass.MAGE)
+PALADIN = EnumSelector(CardClass.PALADIN)
+PRIEST = EnumSelector(CardClass.PRIEST)
 ROGUE = EnumSelector(CardClass.ROGUE)
+SHAMAN = EnumSelector(CardClass.SHAMAN)
 WARLOCK = EnumSelector(CardClass.WARLOCK)
+WARRIOR = EnumSelector(CardClass.WARRIOR)
 
 IN_PLAY = EnumSelector(Zone.PLAY)
 IN_DECK = EnumSelector(Zone.DECK)
@@ -498,11 +695,30 @@ GAME = EnumSelector(CardType.GAME)
 PLAYER = EnumSelector(CardType.PLAYER)
 HERO = EnumSelector(CardType.HERO)
 MINION = EnumSelector(CardType.MINION)
+IMPS = FuncSelector(
+    lambda entities, source: [
+        e
+        for e in entities
+        if getattr(e, "is_card", False)
+        and e.type == CardType.MINION
+        and e.data.tags.get(GameTag.IMP, False)
+    ]
+)
+
+# Cards destroyed in a deck did not die on the battlefield.
+DEAD_MINIONS = (
+    KILLED
+    + MINION
+    + FilterSelector(lambda card, source: getattr(card, "turn_killed", -1) >= 0)
+)
+
+
+LOCATION = EnumSelector(CardType.LOCATION)
 CHARACTER = MINION | HERO
 WEAPON = EnumSelector(CardType.WEAPON)
 SPELL = EnumSelector(CardType.SPELL)
 SECRET = EnumSelector(GameTag.SECRET)
-QUEST = EnumSelector(GameTag.QUEST)
+QUEST = EnumSelector(GameTag.QUEST) | EnumSelector(GameTag.QUESTLINE)
 HERO_POWER = EnumSelector(CardType.HERO_POWER)
 
 GALAKROND = EnumSelector(GameTag.GALAKROND_HERO_CARD)
@@ -516,22 +732,37 @@ MURLOC = EnumSelector(Race.MURLOC)
 PIRATE = EnumSelector(Race.PIRATE)
 TOTEM = EnumSelector(Race.TOTEM)
 ELEMENTAL = EnumSelector(Race.ELEMENTAL)
+UNDEAD = EnumSelector(Race.UNDEAD)
+NAGA = EnumSelector(Race.NAGA)
 TREANT = FuncSelector(
     lambda entities, src: [
         e for e in entities if getattr(e, "name_enUS", "").endswith("Treant")
     ]
 )  # Race.`TREANT` is not defined yet.
 
+ARCANE = EnumSelector(SpellSchool.ARCANE)
+FIRE = EnumSelector(SpellSchool.FIRE)
+FROST = EnumSelector(SpellSchool.FROST)
+NATURE = EnumSelector(SpellSchool.NATURE)
+HOLY = EnumSelector(SpellSchool.HOLY)
+SHADOW = EnumSelector(SpellSchool.SHADOW)
+FEL = EnumSelector(SpellSchool.FEL)
+
 COMMON = EnumSelector(Rarity.COMMON)
 RARE = EnumSelector(Rarity.RARE)
 EPIC = EnumSelector(Rarity.EPIC)
 LEGENDARY = EnumSelector(Rarity.LEGENDARY)
+
+SELF_ADJACENT = ADJACENT(SELF) + MINION
+TARGET_ADJACENT = ADJACENT(TARGET) + MINION
 
 ALL_PLAYERS = IN_PLAY + PLAYER
 ALL_HEROES = IN_PLAY + HERO
 ALL_MINIONS = IN_PLAY + MINION - DORMANT
 ALL_CHARACTERS = IN_PLAY + CHARACTER - DORMANT
 ALL_WEAPONS = IN_PLAY + WEAPON
+ALL_LOCATIONS = IN_PLAY + LOCATION
+ALL_FIELDS = IN_PLAY + (MINION | LOCATION)
 ALL_SECRETS = IN_SECRET + SECRET
 ALL_QUESTS = IN_SECRET + QUEST
 ALL_HERO_POWERS = IN_PLAY + HERO_POWER
@@ -585,6 +816,15 @@ FRIENDLY_CLASS_CHARACTER = FuncSelector(
         and e.card_class == e.controller.hero.card_class
     ]
 )
+COPIED_FROM_OPPONENT = FuncSelector(
+    lambda entities, source: [
+        e
+        for e in entities
+        if getattr(e, "copied_from_controller", None) is source.controller.opponent
+    ]
+)
+
+
 OTHER_CLASS_CHARACTER = FuncSelector(
     lambda entities, src: [
         e
@@ -597,46 +837,48 @@ OTHER_CLASS_CHARACTER = FuncSelector(
     ]
 )
 
-NEUTRAL = AttrValue(GameTag.CLASS) == CardClass.NEUTRAL
-
-LEFTMOST_FIELD = FuncSelector(
-    lambda entities, source: (
-        source.game.player1.field.filter(dormant=False)[:1]
-        + source.game.player2.field.filter(dormant=False)[:1]
-    )
+NEUTRAL = FuncSelector(
+    lambda entities, source: [
+        e
+        for e in entities
+        if getattr(e, "classes", [CardClass.INVALID]) == [CardClass.NEUTRAL]
+    ]
 )
-RIGTHMOST_FIELD = FuncSelector(
-    lambda entities, source: (
-        source.game.player1.field.filter(dormant=False)[-1:]
-        + source.game.player2.field.filter(dormant=False)[-1:]
-    )
-)
-LEFTMOST_HAND = FuncSelector(
-    lambda entities, source: source.game.player1.hand[:1]
-    + source.game.player2.hand[-1:]
-)
-RIGTHMOST_HAND = FuncSelector(
-    lambda entities, source: source.game.player1.hand[:1]
-    + source.game.player2.hand[-1:]
-)
-OUTERMOST_HAND = LEFTMOST_HAND + RIGTHMOST_HAND
 
 NUM_CARDS_PLAYED_THIS_TURN = Attr(CONTROLLER, GameTag.NUM_CARDS_PLAYED_THIS_TURN)
-CARDS_PLAYED_THIS_TURN = AttrValue("played_this_turn") == True
+CARDS_PLAYED_THIS_TURN = FuncSelector(
+    lambda entities, source: [
+        e for e in entities if getattr(e, "played_this_turn", False)
+    ]
+)
+
+CARDS_PLAYED_WHEN_HOLDING = FuncSelector(
+    lambda entities, source: source.cards_played_when_holding
+)
 
 CARDS_PLAYED_THIS_GAME = FuncSelector(
     lambda entities, source: source.controller.cards_played_this_game
 )
-
+ENEMY_CARDS_PLAYED_THIS_GAME = FuncSelector(
+    lambda entities, source: source.controller.opponent.cards_played_this_game
+)
+TRIGGERED_SECRET = FuncSelector(
+    lambda entities, source: [
+        e for e in entities if getattr(e, "triggered_secret", False)
+    ]
+)
 STARTING_DECK = FuncSelector(lambda entities, source: source.controller.starting_deck)
 STARTING_HAND = FuncSelector(lambda entities, source: source.controller.starting_hand)
+STARTING_HERO = FuncSelector(lambda entities, source: [source.controller.starting_hero])
+ENEMY_STARTING_DECK = FuncSelector(
+    lambda entities, source: source.controller.opponent.starting_deck
+)
+ENEMY_STARTING_HAND = FuncSelector(
+    lambda entities, source: source.controller.opponent.starting_hand
+)
 
-SPELL_DAMAGE = lambda amount: FuncSelector(
-    lambda entities, source: source.controller.get_spell_damage(amount)
-)
-SPELL_HEAL = lambda amount: FuncSelector(
-    lambda entities, source: source.controller.get_spell_heal(amount)
-)
+SPELL_DAMAGE = SpellDamage
+SPELL_HEAL = SpellHeal
 
 PLAY_RIGHT_MOST = FuncSelector(
     lambda entities, source: [
@@ -656,11 +898,45 @@ PLAY_OUTCAST = FuncSelector(
 
 ENTOURAGE = FuncSelector(lambda entities, source: source.entourage)
 
-ANOTHER_CLASS = FuncSelector(
-    lambda entities, source: [
-        card_class for card_class in CardClass if source.card_class != card_class
+
+def _friendly_class_or_neutral(entities, source):
+    current_class = source.controller.hero.card_class
+    if current_class is CardClass.NEUTRAL:
+        current_class = source.controller.starting_hero.card_class
+    return [current_class, CardClass.NEUTRAL]
+
+
+FRIENDLY_CLASS_OR_NEUTRAL = FuncSelector(_friendly_class_or_neutral)
+
+
+def _another_class(entities, source):
+    current_class = source.controller.hero.card_class
+    if current_class is CardClass.NEUTRAL:
+        current_class = source.controller.starting_hero.card_class
+    classes = []
+    for card_class in CardClass:
+        if (
+            card_class != current_class
+            and card_class is not CardClass.NEUTRAL
+            and card_class is not CardClass.INVALID
+        ):
+            classes.append(card_class)
+    return classes
+
+
+ANOTHER_CLASS = FuncSelector(_another_class)
+
+
+def _another_class_card(entities, source):
+    classes = _another_class(entities, source)
+    return [
+        e
+        for e in entities
+        if any(c in classes for c in getattr(e, "classes", [CardClass.INVALID]))
     ]
-)
+
+
+ANOTHER_CLASS_CARD = FuncSelector(_another_class_card)
 
 CHOOSE_CARDS = lambda sel: (
     FuncSelector(lambda entities, source: sel.evaluate(source).choose_cards)
@@ -698,21 +974,7 @@ def _main_galakorn_func(entities, source):
 
 MAIN_GALAKROND = FuncSelector(_main_galakorn_func)
 
-STORE_CARD = FuncSelector(lambda entities, source: [source.store_card])
-
-UPGRADED_HERO_POWER = FuncSelector(
-    lambda entities, source: (
-        [
-            source.controller.card(
-                source.controller.hero.power.upgraded_hero_power, source=source
-            )
-        ]
-        if source.controller.hero.power.upgraded_hero_power
-        else []
-    )
-)
-
-STORE_CARD = FuncSelector(lambda entities, source: [source.store_card])
+STORE_CARD = FuncSelector(lambda entities, source: source.store_card)
 
 UPGRADED_HERO_POWER = FuncSelector(
     lambda entities, source: (
@@ -737,11 +999,19 @@ def SAME_RACE(entity1, entity2):
     races1 = getattr(entity1, "races", [])
     races2 = getattr(entity2, "races", [])
     for race in races1:
-        if race in races2:
+        if race != Race.INVALID and race in races2:
             return True
     return False
 
 
 SAME_RACE_TARGET = FuncSelector(
     lambda entites, source: [e for e in entites if SAME_RACE(e, source.target)]
+)
+
+RACE = FuncSelector(lambda entites, source: source.races)
+
+IS_SUMMONABLE = FuncSelector(
+    lambda entities, source: [
+        e for e in entities if getattr(e, "is_summonable", lambda: False)()
+    ]
 )

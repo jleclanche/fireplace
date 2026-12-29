@@ -80,7 +80,6 @@ def test_priest():
 
 def test_shaman():
     game = prepare_game(CardClass.SHAMAN, CardClass.SHAMAN)
-    basic_totem = ["CS2_050", "CS2_051", "CS2_052", "NEW1_009"]
     totem_ids = []
 
     # use hero power four times
@@ -89,14 +88,14 @@ def test_shaman():
         assert game.current_player.hero.power.is_usable()
         game.current_player.hero.power.use()
         assert len(game.current_player.field) == i + 1
-        assert game.current_player.field[-1].id in basic_totem
+        assert game.current_player.field[-1].id in BASIC_TOTEMS
         game.skip_turn()
 
     # ensure that totems are identical
     for totem in game.current_player.field:
         totem_ids.append(totem.id)
     totem_ids.sort()
-    assert totem_ids == ["CS2_050", "CS2_051", "CS2_052", "NEW1_009"]
+    assert totem_ids == sorted(BASIC_TOTEMS)
 
     # ensure hero power can only be used again after a totem was destroyed
     assert not game.current_player.hero.power.is_usable()
@@ -111,6 +110,29 @@ def test_shaman():
 
     game.current_player.field[0].destroy()
     assert game.current_player.hero.power.is_usable()
+
+
+def test_strength_totem():
+    # Patch 21.8: 0/2, "At the end of your turn, give another friendly
+    # minion +1 Attack."
+    game = prepare_empty_game()
+    totem = game.player1.summon("CS2_058")
+    assert totem.atk == 0
+    assert totem.health == 2
+    game.end_turn()
+    # No other friendly minion: nothing happens
+    assert totem.atk == 0
+    game.end_turn()
+
+    wisp = game.player1.give(WISP)
+    wisp.play()
+    game.end_turn()
+    assert wisp.atk == 1 + 1
+    assert wisp.buffs[0].id == "CS2_058e"
+    assert totem.atk == 0
+    # Not at the end of the opponent's turn
+    game.end_turn()
+    assert wisp.atk == 1 + 1
 
 
 def test_healing_totem():

@@ -1,4 +1,5 @@
 import copy
+from functools import wraps
 
 from hearthstone.enums import CardType, CardClass
 
@@ -10,8 +11,27 @@ class Evaluator:
     Lazily evaluate a condition at runtime.
 
     Evaluators must implement the check() method, which determines whether they
-    evaluate to True in the current state.
+    evaluate to True in the current state. Subclass check() methods are
+    automatically wrapped so direct checks also respect negation.
     """
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        # Inherited checks are already wrapped by the class defining them.
+        check = cls.__dict__.get("check")
+        if check is not None:
+            cls.check = Evaluator.negatable_check(check)
+
+    @staticmethod
+    def negatable_check(check):
+        """Apply the evaluator's negation to a condition's result."""
+
+        @wraps(check)
+        def wrapper(self, source):
+            result = check(self, source)
+            return not result if self._neg else result
+
+        return wrapper
 
     def __init__(self):
         self._if = None
@@ -42,8 +62,6 @@ class Evaluator:
         Actions as a result.
         """
         ret = self.check(source)
-        if self._neg:
-            ret = not ret
         if ret:
             if self._if:
                 return self._if
@@ -67,7 +85,7 @@ class Attacking(Evaluator):
     any target in \a selector2.
     """
 
-    def __init__(self, selector1, selector2):
+    def __init__(self, selector1, selector2=None):
         super().__init__()
         self.selector1 = selector1
         self.selector2 = selector2
@@ -77,9 +95,13 @@ class Attacking(Evaluator):
 
     def check(self, source):
         t1 = self.selector1.eval(source.game, source)
-        t2 = self.selector2.eval(source.game, source)
+        t2 = None
+        if self.selector2:
+            t2 = self.selector2.eval(source.game, source)
         for entity in t1:
             if entity.attacking:
+                if t2 is None:
+                    return True
                 return entity.attack_target in t2
         return False
 
@@ -95,6 +117,8 @@ class ChooseBoth(Evaluator):
         self.selector = selector
 
     def check(self, source):
+        if source.choose_both:
+            return True
         player = self.selector.eval(source.game, source)[0]
         if player.choose_both:
             return True
@@ -185,6 +209,24 @@ class FindDuplicates(Evaluator):
         entities = self.selector.eval(source.game, source)
         ids = [entity.id for entity in entities]
         return len(set(ids)) < len(ids)
+
+
+class FindId(Evaluator):
+    """
+    Evaluates to True if \a selector has an entity with the specified ID.
+    """
+
+    def __init__(self, selector, entity_id):
+        super().__init__()
+        self.selector = selector
+        self.entity_id = entity_id
+
+    def check(self, source):
+        entities = self.selector.eval(source.game, source)
+        for entity in entities:
+            if entity.id == self.entity_id:
+                return True
+        return False
 
 
 class EvenCost(Evaluator):
@@ -281,26 +323,6 @@ class Actived(Evaluator):
             if not getattr(entity, "actived", False):
                 return False
         return True
-
-
-class WithSecrets(Evaluator):
-    """
-    Evaluates to True if \a controller class has secret
-    """
-
-    def __init__(self):
-        super().__init__()
-
-    def check(self, source):
-        return source.controller.hero.card_class in [
-            CardClass.MAGE,
-            CardClass.HUNTER,
-            CardClass.PALADIN,
-            CardClass.ROGUE,
-        ]
-
-
-WITH_SECRECTS = WithSecrets()
 
 
 class HasTarget(Evaluator):

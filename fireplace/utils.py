@@ -12,7 +12,6 @@ from hearthstone.enums import CardClass, CardType
 from .logging import log
 from .entity import Entity
 
-
 # Autogenerate the list of cardset modules
 _cards_module = os.path.join(os.path.dirname(__file__), "cards")
 CARD_SETS = [cs for _, cs, ispkg in iter_modules([_cards_module]) if ispkg]
@@ -82,7 +81,7 @@ class CardList(list[T], Entity):
             return p == v
 
         return self.__class__(
-            e for k, v in kwargs.items() for e in self if conditional(e, k, v)
+            e for e in self if all(conditional(e, k, v) for k, v in kwargs.items())
         )
 
 
@@ -124,11 +123,24 @@ def random_draft(card_class: CardClass, exclude=[], include=[], game=None):
 
 
 def random_class(game=None):
+    classes = [
+        # CardClass.DEATHKNIGHT,
+        CardClass.DRUID,
+        CardClass.HUNTER,
+        CardClass.MAGE,
+        CardClass.PALADIN,
+        CardClass.PRIEST,
+        CardClass.ROGUE,
+        CardClass.SHAMAN,
+        CardClass.WARLOCK,
+        CardClass.WARRIOR,
+        CardClass.DEMONHUNTER,
+    ]
     if game:
-        return CardClass(game.random.randint(2, 10))
+        return game.random.choice(classes)
     import random
 
-    return CardClass(random.randint(2, 10))
+    return random.choice(classes)
 
 
 def entity_to_xml(entity):
@@ -158,7 +170,9 @@ def game_state_to_xml(game):
     return ElementTree.tostring(tree)
 
 
-def weighted_card_choice(source, weights: List[int], card_sets: List[str], count: int):
+def weighted_card_choice(
+    source, weights: List[int], card_sets: List[List[str]], count: int
+):
     """
     Take a list of weights and a list of card pools and produce
     a random weighted sample without replacement.
@@ -166,6 +180,14 @@ def weighted_card_choice(source, weights: List[int], card_sets: List[str], count
     """
 
     chosen_cards = []
+
+    seen = set()
+    deduplicated = []
+    for card_set in card_sets:
+        kept = [card for card in card_set if card not in seen]
+        seen.update(kept)
+        deduplicated.append(kept)
+    card_sets = deduplicated
 
     # sum all the weights
     cum_weights = []
@@ -179,6 +201,8 @@ def weighted_card_choice(source, weights: List[int], card_sets: List[str], count
 
     # for each card
     for i in range(count):
+        if totalweight <= 0:
+            break
         # choose a set according to weighting
         chosen_set = bisect(cum_weights, source.game.random.random() * totalweight)
 

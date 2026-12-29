@@ -1,6 +1,5 @@
 from ..utils import *
 
-
 ##
 # Minions
 
@@ -22,7 +21,7 @@ class ULD_162:
         PlayReq.REQ_MINION_TARGET: 0,
         PlayReq.REQ_FRIENDLY_LACKEY: 0,
     }
-    play = Destroy(TARGET), Summon(CONTROLLER, "ULD_162t")
+    play = Destroy(TARGET), Deaths(), Summon(CONTROLLER, "ULD_162t")
 
 
 class ULD_163:
@@ -55,7 +54,7 @@ class ULD_167:
     """Diseased Vulture"""
 
     # After your hero takes damage on your turn, summon a random 3-Cost minion.
-    events = Hit(FRIENDLY_HERO).on(
+    events = Damage(FRIENDLY_HERO).on(
         Find(CURRENT_PLAYER + CONTROLLER) & Summon(CONTROLLER, RandomMinion(cost=3))
     )
 
@@ -87,7 +86,7 @@ class ULD_140:
 
     # <b>Quest:</b> Draw 20 cards. <b>Reward:</b> Tome of Origination.
     progress_total = 20
-    quest = Draw(CONTROLLER).after(AddProgress(SELF, Draw.CARD))
+    quest = Draw(CONTROLLER).on(AddProgress(SELF, Draw.CARD))
     reward = Summon(CONTROLLER, "ULD_140p")
 
 

@@ -150,6 +150,23 @@ def test_deathlord():
     assert len(game.player2.deck) == 2
 
 
+def test_deathlord_summons_at_the_far_right_of_the_enemy_board():
+    # The opponent's minion comes to the far right of their board, not where
+    # Deathlord itself stood on its own board (WP-129d, as Moat Lurker).
+    game = prepare_empty_game()
+    game.player1.give(WISP).play()
+    deathlord = game.player1.give("FP1_009")
+    deathlord.play(index=0)
+    assert game.player1.field[0] is deathlord
+    game.end_turn()
+    game.player2.give("CS2_182").play()
+    game.player2.give(CHICKEN).play()
+    game.player2.give(WISP).shuffle_into_deck()
+    game.end_turn()
+    deathlord.destroy()
+    assert [m.id for m in game.player2.field] == ["CS2_182", CHICKEN, WISP]
+
+
 def test_echoing_ooze():
     game = prepare_game()
     ooze = game.player1.give("FP1_003")
@@ -303,6 +320,32 @@ def test_mad_scientist():
     assert counterspell in game.player1.hand
 
 
+def test_mad_scientist_skips_a_secret_already_active():
+    # A secret already in play is never the one chosen, even with another one
+    # in the deck (hearthstone.wiki.gg, Mad Scientist) (A129).
+    for _ in range(10):
+        game = prepare_empty_game()
+        game.player1.give("EX1_289").play()  # Ice Barrier, active
+        game.player1.give("EX1_289").shuffle_into_deck()
+        game.player1.give("EX1_294").shuffle_into_deck()  # Mirror Entity
+        scientist = game.player1.give("FP1_004")
+        scientist.play()
+        scientist.destroy()
+        assert sorted(s.id for s in game.player1.secrets) == ["EX1_289", "EX1_294"]
+        assert len(game.player1.deck) == 1
+
+
+def test_mad_scientist_with_only_active_secrets_in_the_deck_does_nothing():
+    game = prepare_empty_game()
+    game.player1.give("EX1_289").play()
+    game.player1.give("EX1_289").shuffle_into_deck()
+    scientist = game.player1.give("FP1_004")
+    scientist.play()
+    scientist.destroy()
+    assert [s.id for s in game.player1.secrets] == ["EX1_289"]
+    assert len(game.player1.deck) == 1
+
+
 def test_nerubar_weblord():
     game = prepare_game()
     game.player1.discard_hand()
@@ -388,6 +431,21 @@ def test_reincarnate_explosive_sheep():
     reincarnate.play(target=sheep)
     assert len(game.player1.field) == 1
     assert game.player1.field[0].id == "GVG_076"
+
+
+def test_reincarnate_enemy_minion():
+    # "Destroy a minion, then return it to life with full Health."
+    # An enemy minion comes back on its own side, not on the caster's.
+    game = prepare_empty_game()
+    yeti = game.player2.summon("CS2_182")
+    game.player1.give(MOONFIRE).play(target=yeti)
+    game.player1.give("FP1_025").play(target=yeti)
+    assert yeti.dead
+    assert len(game.player1.field) == 0
+    assert len(game.player2.field) == 1
+    new_yeti = game.player2.field[0]
+    assert new_yeti.id == "CS2_182"
+    assert new_yeti.health == 5
 
 
 def test_reincarnate_kel_thuzad():
@@ -521,10 +579,10 @@ def test_undertaker():
 
     game.player1.give("EX1_029").play()
     assert undertaker.atk == 2
-    assert undertaker.health == 2
+    assert undertaker.health == 3
     game.player1.give("EX1_029").play()
     assert undertaker.atk == 3
-    assert undertaker.health == 2
+    assert undertaker.health == 4
 
 
 def test_unstable_ghoul():

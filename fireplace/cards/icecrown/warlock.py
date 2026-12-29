@@ -1,6 +1,5 @@
 from ..utils import *
 
-
 ##
 # Minions
 
@@ -64,7 +63,7 @@ class ICC_055:
     """Drain Soul"""
 
     requirements = {PlayReq.REQ_MINION_TARGET: 0, PlayReq.REQ_TARGET_TO_PLAY: 0}
-    play = Hit(TARGET, 2)
+    play = Hit(TARGET, 3)
 
 
 class ICC_206:

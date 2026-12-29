@@ -1,6 +1,5 @@
 from ..utils import *
 
-
 ##
 # Minions
 
@@ -42,23 +41,23 @@ class TRL_309:
             SummonCustomMinion(
                 CONTROLLER,
                 "TRL_309t",
-                COST(Play.CARD),
-                COST(Play.CARD),
-                COST(Play.CARD),
+                Min(Attr(Play.CARD, "cost_when_played"), 10),
+                Attr(Play.CARD, "cost_when_played"),
+                Attr(Play.CARD, "cost_when_played"),
             )
         ),
     )
 
 
-class TRL_545(ThresholdUtils):
+class TRL_545(metaclass=ThresholdUtils):
     """Zandalari Templar"""
 
     # [x]<b>Battlecry:</b> If you've restored 10 Health this game, gain +4/+4 and
     # <b>Taunt</b>.@ <i>({0} left!)</i>@ <i>(Ready!)</i>
-    play = ThresholdUtils.powered_up & Buff(SELF, "TRL_545e")
+    play = Buff(SELF, "TRL_545e")
 
 
-TRL_545e = buff(+4, +4)
+TRL_545e = buff(+4, +4, taunt=True)
 
 
 ##
@@ -72,7 +71,7 @@ class TRL_302:
     requirements = {
         PlayReq.REQ_MINION_TARGET: 0,
     }
-    play = Buff(SELF, "TRL_302e")
+    play = Buff(FRIENDLY_HERO, "TRL_302e")
 
 
 class TRL_302e:
@@ -118,7 +117,7 @@ class TRL_304:
     """Farraki Battleaxe"""
 
     # <b>Overkill:</b> Give a minion in your hand +2/+2.
-    overkill = Buff(FRIENDLY_HAND + MINION, "TRL_304e")
+    overkill = Buff(RANDOM(FRIENDLY_HAND + MINION), "TRL_304e")
 
 
 TRL_304e = buff(+2, +2)

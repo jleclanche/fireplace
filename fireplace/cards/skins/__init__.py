@@ -1,3 +1,4 @@
+from .basic import *
 from .demonhunter import *
 from .druid import *
 from .hunter import *
@@ -8,3 +9,4 @@ from .rogue import *
 from .shaman import *
 from .warlock import *
 from .warrior import *
+from .deathknight import *

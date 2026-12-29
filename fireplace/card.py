@@ -1,6 +1,6 @@
 import re
 from itertools import chain
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from hearthstone.enums import (
     CardClass,
@@ -10,9 +10,11 @@ from hearthstone.enums import (
     PlayState,
     Race,
     Rarity,
-    Step,
+    SpellSchool,
     Zone,
 )
+
+from fireplace.dsl.copy import copy_buffs
 
 from . import actions, cards, enums, rules
 from .aura import TargetableByAuras
@@ -20,9 +22,8 @@ from .entity import BaseEntity, Entity, boolean_property, int_property, slot_pro
 from .enums import PlayReq
 from .exceptions import InvalidAction
 from .managers import CardManager
-from .targeting import TARGETING_PREREQUISITES, is_valid_target
+from .targeting import SOUL_FRAGMENT, TARGETING_PREREQUISITES, is_valid_target
 from .utils import CardList
-
 
 if TYPE_CHECKING:
     from hearthstone import cardxml
@@ -30,6 +31,12 @@ if TYPE_CHECKING:
     from .player import Player
 
 THE_COIN = "GAME_005"
+
+
+class Runes(NamedTuple):
+    blood: int
+    frost: int
+    unholy: int
 
 
 def Card(id):
@@ -41,14 +48,19 @@ def Card(id):
         CardType.ENCHANTMENT: Enchantment,
         CardType.WEAPON: Weapon,
         CardType.HERO_POWER: HeroPower,
+        CardType.LOCATION: Location,
     }[data.type]
     if subclass is Spell:
         if data.secret:
             subclass = Secret
-        elif data.quest:
+        elif data.quest or data.questline:
             subclass = Quest
         elif data.sidequest:
             subclass = SideQuest
+        elif data.sigil:
+            subclass = Sigil
+        elif data.objective:
+            subclass = Objective
 
     return subclass(data)
 
@@ -56,11 +68,30 @@ def Card(id):
 class BaseCard(BaseEntity):
     Manager = CardManager
     delayed_destruction = False
+    leaves_no_corpse = False
+    lifesteal_damage = False
+
+    @property
+    def cost_blood(self):
+        return self.data.cost_blood
+
+    @property
+    def cost_frost(self):
+        return self.data.cost_frost
+
+    @property
+    def cost_unholy(self):
+        return self.data.cost_unholy
+
+    @property
+    def runes(self):
+        return Runes(self.cost_blood, self.cost_frost, self.cost_unholy)
 
     def __init__(self, data: "cardxml.CardXML"):
         self.data = data
         super().__init__()
         self.requirements = data.requirements.copy()
+        self.entourage = CardList(data.entourage)
         self.id: str = data.id
         self.controller: Player = None
         self.choose = None
@@ -69,10 +100,15 @@ class BaseCard(BaseEntity):
         self.aura = False
         self.heropower_damage = 0
         self._zone = Zone.INVALID
+        self._summon_index = None
         self._progress: int = 0
         self.progress_total: int = data.scripts.progress_total
         self.card_class = CardClass.INVALID
         self.multi_class_group = MultiClassGroup.INVALID
+        self.data_num_1 = 0
+        self.data_num_2 = 0
+        self.entity_1 = None
+        self.entity_2 = None
         self.tags.update(data.tags)
 
     def dump(self):
@@ -105,7 +141,9 @@ class BaseCard(BaseEntity):
         if isinstance(other, BaseCard):
             return self.entity_id.__eq__(other.entity_id)
         elif isinstance(other, str):
-            return self.id.__eq__(other)
+            id = cards.db.get_dbf_id(self.id)
+            other = cards.db.get_dbf_id(other)
+            return id.__eq__(other)
         return super().__eq__(other)
 
     @property
@@ -152,14 +190,14 @@ class BaseCard(BaseEntity):
             description = re.sub(
                 "\\$(?P<damage>\\d+)",
                 lambda match: str(
-                    self.controller.get_spell_damage(int(match.group("damage")))
+                    self.controller.get_spell_damage(self, int(match.group("damage")))
                 ),
                 description,
             )
             description = re.sub(
                 "\\#(?P<heal>\\d+)",
                 lambda match: str(
-                    self.controller.get_spell_heal(int(match.group("heal")))
+                    self.controller.get_spell_heal(self, int(match.group("heal")))
                 ),
                 description,
             )
@@ -167,14 +205,16 @@ class BaseCard(BaseEntity):
             description = re.sub(
                 "\\$(?P<damage>\\d+)",
                 lambda match: str(
-                    self.controller.get_heropower_damage(int(match.group("damage")))
+                    self.controller.get_heropower_damage(
+                        self, int(match.group("damage"))
+                    )
                 ),
                 description,
             )
             description = re.sub(
                 "\\#(?P<heal>\\d+)",
                 lambda match: str(
-                    self.controller.get_heropower_heal(int(match.group("heal")))
+                    self.controller.get_heropower_heal(self, int(match.group("heal")))
                 ),
                 description,
             )
@@ -218,12 +258,14 @@ class BaseCard(BaseEntity):
             Zone.DECK: self.controller.deck,
             Zone.GRAVEYARD: self.controller.graveyard,
             Zone.SETASIDE: self.game.setaside,
+            Zone.REMOVEDFROMGAME: self.controller.removed,
         }
         if caches.get(self.old_zone) is not None:
             caches[self.old_zone].remove(self)
         if caches.get(value) is not None:
             if hasattr(self, "_summon_index") and self._summon_index is not None:
                 caches[value].insert(self._summon_index, self)
+                self._summon_index = None
             else:
                 caches[value].append(self)
         self._zone = value
@@ -259,46 +301,66 @@ class BaseCard(BaseEntity):
         raise NotImplementedError
 
     def add_progress(self, card, amount):
-        if self.data.scripts.add_progress and amount == 1:
-            # Rogue quest: The Caverns Below
+        if hasattr(self.data.scripts, "add_progress") and amount == 1:
             return self.data.scripts.add_progress(self, card)
         self.progress += amount
 
+    def clear_progress(self):
+        if hasattr(self.data.scripts, "clear_progress"):
+            return self.data.scripts.clear_progress(self)
+        self.progress = 0
+
     @property
     def progress(self):
-        if hasattr(self, "card_name_counter"):
-            return max(self.card_name_counter.values())
+        if hasattr(self.data.scripts, "progress"):
+            return self.data.scripts.progress(self)
         return self._progress
 
     @progress.setter
     def progress(self, value):
         self._progress = value
 
-    def clear_progress(self):
-        self.progress = 0
+    @property
+    def finished(self):
+        if hasattr(self.data.scripts, "finished"):
+            return self.data.scripts.finished(self)
+        return self.progress_total > 0 and self.progress >= self.progress_total
 
 
 class PlayableCard(BaseCard, Entity, TargetableByAuras):
     windfury = boolean_property("windfury")
     mega_windfury = boolean_property("mega_windfury")
     has_choose_one = boolean_property("has_choose_one")
+    has_infuse = boolean_property("has_infuse")
+    cant_play = boolean_property("cant_play")
     playable_zone = Zone.HAND
     lifesteal = boolean_property("lifesteal")
     keep_buff = boolean_property("keep_buff")
     echo = boolean_property("echo")
     has_overkill = boolean_property("has_overkill")
+    has_honorable_kill = boolean_property("has_honorable_kill")
     has_discover = boolean_property("has_discover")
     libram = boolean_property("libram")
+    corrupt = boolean_property("corrupt")
+    corrupted = boolean_property("corrupted")
+    card_costs_health = boolean_property("card_costs_health")
+    card_costs_armor = boolean_property("card_costs_armor")
+    casts_when_drawn = boolean_property("casts_when_drawn")
+    cant_draw_during_mulligan = boolean_property("cant_draw_during_mulligan")
+    choose_both = boolean_property("choose_both")
 
     def __init__(self, data):
         self.cant_play = False
-        self.entourage = CardList(data.entourage)
+        self.has_spellburst = False
         self.has_battlecry = False
         self.has_combo = False
+        self.has_outcast = False
         self.overload = 0
         self.rarity = Rarity.INVALID
         self.choose_cards = CardList()
         self.morphed = None
+        self.corrupt_card = data.corrupt_card
+        self.infuse_card = data.infuse_card
         self.turn_drawn = -1
         self.turn_played = -1
         self.cast_on_friendly_characters = False
@@ -306,6 +368,12 @@ class PlayableCard(BaseCard, Entity, TargetableByAuras):
         self.play_left_most = False
         self.play_right_most = False
         self.custom_card = False
+        self.temporary = False
+        self.cards_played_when_holding = CardList()
+        self.immolatestage = 0
+        self.infuse = 0
+        self.tradeable = False
+        self.questline = False
         super().__init__(data)
 
     def dump(self):
@@ -352,6 +420,8 @@ class PlayableCard(BaseCard, Entity, TargetableByAuras):
         Returns True if the card has active choices
         """
         if self.controller.choose_both and self.has_choose_one:
+            return False
+        if self.choose_both and self.has_choose_one:
             return False
         return bool(self.choose_cards)
 
@@ -409,6 +479,9 @@ class PlayableCard(BaseCard, Entity, TargetableByAuras):
             for id in self.data.choose_cards:
                 card = self.controller.card(id, source=self, parent=self)
                 self.choose_cards.append(card)
+            # Clean up cards_played_when_holding
+            self.cards_played_when_holding = CardList()
+            self.turn_drawn = -1
 
     def destroy(self):
         return self.game.cheat_action(self, [actions.Destroy(self), actions.Deaths()])
@@ -423,6 +496,9 @@ class PlayableCard(BaseCard, Entity, TargetableByAuras):
         return self.game.cheat_action(self, [actions.Heal(target, amount)])
 
     def is_playable(self):
+        if self.cant_play:
+            return False
+
         if self.controller.choice:
             return False
 
@@ -449,6 +525,11 @@ class PlayableCard(BaseCard, Entity, TargetableByAuras):
                     return True
             return False
 
+        if self.controller.corpses < self.requirements.get(
+            PlayReq.REQ_MINIMUM_CORPSES, 0
+        ):
+            return False
+
         if PlayReq.REQ_TARGET_TO_PLAY in self.requirements:
             if not self.play_targets:
                 return False
@@ -468,11 +549,21 @@ class PlayableCard(BaseCard, Entity, TargetableByAuras):
                 return False
 
         min_enemy_minions = self.requirements.get(PlayReq.REQ_MINIMUM_ENEMY_MINIONS, 0)
-        if len(self.controller.opponent.field) < min_enemy_minions:
+        if (
+            len(
+                self.controller.opponent.field.filter(
+                    dormant=False, type=CardType.MINION
+                )
+            )
+            < min_enemy_minions
+        ):
             return False
 
         min_total_minions = self.requirements.get(PlayReq.REQ_MINIMUM_TOTAL_MINIONS, 0)
-        if len(self.controller.game.board) < min_total_minions:
+        if (
+            len(self.controller.game.board.filter(dormant=False, type=CardType.MINION))
+            < min_total_minions
+        ):
             return False
 
         if PlayReq.REQ_ENTIRE_ENTOURAGE_NOT_IN_PLAY in self.requirements:
@@ -578,6 +669,30 @@ class PlayableCard(BaseCard, Entity, TargetableByAuras):
         self.game.play_card(self, target, index, choose)
         return self
 
+    def is_tradeable(self):
+        if self.controller.choice:
+            return False
+
+        if not self.controller.current_player:
+            return False
+
+        if self.zone != Zone.HAND:
+            return False
+
+        if self.controller.mana < 1:
+            return False
+
+        if len(self.controller.deck) == 0:
+            return False
+
+        return self.tradeable
+
+    def trade(self):
+        if not self.is_tradeable():
+            raise InvalidAction("%r isn't tradeable." % (self))
+        self.game.trade_card(self)
+        return self
+
     def is_summonable(self) -> bool:
         """
         Return whether the card can be summoned.
@@ -611,8 +726,16 @@ class PlayableCard(BaseCard, Entity, TargetableByAuras):
             if PlayReq.REQ_TARGET_FOR_COMBO in self.requirements:
                 return True
 
+        if PlayReq.REQ_BATTLECRY_WITHOUT_TARGET in self.requirements:
+            return False
+
         for req in TARGETING_PREREQUISITES:
             if req in self.requirements:
+                if (
+                    req == PlayReq.REQ_TARGET_IF_AVAILABLE_AND_NOT_DRAWN_THIS_TURN
+                    and self.drawn_this_turn
+                ):
+                    continue
                 return True
         return False
 
@@ -623,16 +746,33 @@ class PlayableCard(BaseCard, Entity, TargetableByAuras):
         if self.has_combo and PlayReq.REQ_TARGET_FOR_COMBO in self.requirements:
             if self.controller.combo:
                 return bool(self.play_targets)
+        if enums.REQ_TARGET_IF_AVAILABLE_AND_FRIENDLY_UNDEAD_DIED in self.requirements:
+            return bool(self.play_targets)
         if PlayReq.REQ_TARGET_IF_AVAILABLE in self.requirements:
             return bool(self.play_targets)
+        if (
+            PlayReq.REQ_TARGET_IF_AVAILABLE_AND_PLAYER_HEALTH_CHANGED_THIS_TURN
+            in self.requirements
+            and self.controller.hero_health_changed_this_turn
+        ):
+            return bool(self.play_targets)
+        if (
+            PlayReq.REQ_TARGET_IF_AVAILABLE_AND_SOUL_FRAGMENT_IN_DECK
+            in self.requirements
+            and self.controller.deck.contains(SOUL_FRAGMENT)
+        ):
+            return bool(self.play_targets)
         if PlayReq.REQ_TARGET_IF_AVAILABLE_AND_DRAGON_IN_HAND in self.requirements:
-            if self.controller.hand.filter(races=Race.DRAGON):
+            if self.controller.hand.filter(races=Race.DRAGON).exclude(self):
                 return bool(self.play_targets)
         req = self.requirements.get(
             PlayReq.REQ_TARGET_IF_AVAILABLE_AND_MINIMUM_FRIENDLY_MINIONS
         )
         if req is not None:
-            if len(self.controller.field) >= req:
+            if (
+                len(self.controller.field.filter(dormant=False, type=CardType.MINION))
+                >= req
+            ):
                 return bool(self.play_targets)
         req = self.requirements.get(
             PlayReq.REQ_TARGET_IF_AVAILABLE_AND_MINIMUM_FRIENDLY_SECRETS
@@ -647,7 +787,7 @@ class PlayableCard(BaseCard, Entity, TargetableByAuras):
             if self.controller.hero.num_attacks > 0:
                 return bool(self.play_targets)
         req = self.requirements.get(
-            PlayReq.REQ_TARGET_IF_AVAILABE_AND_ELEMENTAL_PLAYED_LAST_TURN
+            PlayReq.REQ_TARGET_IF_AVAILABLE_AND_ELEMENTAL_PLAYED_LAST_TURN
         )
         if req is not None:
             if self.controller.elemental_played_last_turn:
@@ -707,7 +847,10 @@ class PlayableCard(BaseCard, Entity, TargetableByAuras):
             PlayReq.REQ_TARGET_IF_AVAILABLE_AND_COST_5_OR_MORE_SPELL_IN_HAND
         )
         if req is not None:
-            if self.controller.hand.filter(cost=range(5, 100)):
+            if any(
+                card.cost >= 5 and card.type == CardType.SPELL
+                for card in self.controller.hand
+            ):
                 return bool(self.play_targets)
         req = self.requirements.get(
             PlayReq.REQ_TARGET_IF_AVAILABLE_AND_MIN_MANA_CRYSTAL
@@ -717,18 +860,64 @@ class PlayableCard(BaseCard, Entity, TargetableByAuras):
                 return bool(self.play_targets)
         req = self.requirements.get(PlayReq.REQ_TARGET_IF_AVAILABLE_AND_FRIENDLY_LACKEY)
         if req is not None:
-            if self.controller.field.filter(mark_of_evil=True):
+            if self.controller.field.filter(type=CardType.MINION, mark_of_evil=True):
                 return bool(self.play_targets)
         req = self.requirements.get(PlayReq.REQ_STEADY_SHOT)
         if req is not None:
             if self.steady_shot_can_target:
                 return bool(self.play_targets)
-        req = self.requirements.get(PlayReq)
+        req = self.requirements.get(
+            PlayReq.REQ_TARGET_IF_AVAILABLE_AND_DECK_LESS_OR_EQUAL
+        )
+        if req is not None:
+            if len(self.controller.deck) <= req:
+                return bool(self.play_targets)
+        req = self.requirements.get(
+            PlayReq.REQ_TARGET_IF_AVAILABLE_AND_CONTROLLER_OTHER_WITH_RACE
+        )
+        if req is not None:
+            if self.controller.field.filter(type=CardType.MINION, races=req).exclude(
+                self
+            ):
+                return bool(self.play_targets)
+        req = self.requirements.get(PlayReq.REQ_TARGET_IF_AVAILABLE_AND_WEAPON_EQUIPPED)
+        if req is not None:
+            if self.controller.weapon:
+                return bool(self.play_targets)
+        req = self.requirements.get(PlayReq.REQ_TARGET_IF_AVAILABLE_AND_SHADOW_IN_HAND)
+        if req is not None:
+            if self.controller.hand.filter(
+                type=CardType.SPELL, spell_school=SpellSchool.SHADOW
+            ):
+                return bool(self.play_targets)
+        req = self.requirements.get(
+            PlayReq.REQ_TARGET_IF_AVAILABLE_AND_HERO_DAMAGED_THIS_TURN
+        )
+        if req is not None:
+            if self.controller.hero.damaged_this_turn:
+                return bool(self.play_targets)
+        req = self.requirements.get(
+            PlayReq.REQ_TARGET_IF_AVAILABLE_AND_CAST_SPELL_WHILE_HOLDING
+        )
+        if req is not None:
+            if self.cards_played_when_holding.filter(type=CardType.SPELL):
+                return bool(self.play_targets)
         return PlayReq.REQ_TARGET_TO_PLAY in self.requirements
 
     @property
     def play_targets(self):
-        return [card for card in self.game.characters if is_valid_target(self, card)]
+        if self.data.tags.get(GameTag.CAN_TARGET_CARDS_IN_HAND):
+            candidates = list(self.controller.hand)
+        else:
+            candidates = list(self.game.characters)
+        if PlayReq.REQ_LOCATION_TARGET in self.requirements:
+            candidates = [
+                card
+                for player in self.game.players
+                for card in player.field
+                if card.type == CardType.LOCATION
+            ]
+        return [card for card in candidates if is_valid_target(self, card)]
 
     @property
     def targets(self):
@@ -736,25 +925,36 @@ class PlayableCard(BaseCard, Entity, TargetableByAuras):
 
 
 class LiveEntity(PlayableCard, Entity):
+    extra_granted_deathrattles = boolean_property("extra_granted_deathrattles")
     has_deathrattle = boolean_property("has_deathrattle")
     secret_deathrattle = int_property("secret_deathrattle")
     atk = int_property("atk")
     cant_be_damaged = boolean_property("cant_be_damaged")
-    immune_while_attacking = slot_property("immune_while_attacking")
+    cant_be_healed = boolean_property("cant_be_healed")
+    heavily_armored = boolean_property("heavily_armored")
+    immune_while_attacking = boolean_property("immune_while_attacking")
+    incoming_damage_adjustment = int_property("incoming_damage_adjustment")
     incoming_damage_multiplier = int_property("incoming_damage_multiplier")
+    incoming_damage_multiplier_from_spell = int_property(
+        "incoming_damage_multiplier_from_spell"
+    )
     max_health = int_property("max_health")
     poisonous = boolean_property("poisonous")
 
     def __init__(self, data):
         super().__init__(data)
         self._to_be_destroyed = False
+        self.destroyed_source = None
+        self.damaged_source = None
         self.damage = 0
         self.forgetful = False
         self.predamage = 0
         self.turns_in_play = 0
         self.turn_killed = -1
         self.damaged_this_turn = 0
+        self.damaged_on_opponent_turn = 0
         self.healed_this_turn = 0
+        self.spellburst = False
         self.additional_deathrattles = []
 
     def dump(self):
@@ -834,12 +1034,13 @@ class Character(LiveEntity):
     cant_attack = boolean_property("cant_attack")
     cant_be_frozen = boolean_property("cant_be_frozen")
     cant_be_targeted_by_opponents = boolean_property("cant_be_targeted_by_opponents")
+    cant_be_targeted_by_opponent_abilities = boolean_property(
+        "cant_be_targeted_by_opponent_abilities"
+    )
     cant_be_targeted_by_abilities = boolean_property("cant_be_targeted_by_abilities")
     cant_be_targeted_by_hero_powers = boolean_property(
         "cant_be_targeted_by_hero_powers"
     )
-
-    heavily_armored = boolean_property("heavily_armored")
     min_health = int_property("min_health")
     rush = boolean_property("rush")
     taunt = boolean_property("taunt")
@@ -852,6 +1053,9 @@ class Character(LiveEntity):
         self._frozen = False
         self.attack_target = None
         self.num_attacks = 0
+        self.additional_attacks = 0
+        self.num_attacks_only_minion = 0
+        self.additional_attacks_only_minion = 0
         self.race = Race.INVALID
         super().__init__(data)
 
@@ -867,15 +1071,8 @@ class Character(LiveEntity):
         return data
 
     @property
-    def events(self):
-        ret = super().events
-        if self.heavily_armored:
-            ret += rules.HEAVILY_ARMORED
-        return ret
-
-    @property
     def attackable(self):
-        return not self.immune
+        return not self.immune and not self.stealthed
 
     @property
     def attacking(self):
@@ -885,9 +1082,21 @@ class Character(LiveEntity):
     def attack_targets(self):
         targets = self.controller.opponent.characters
         if self.cannot_attack_heroes:
-            targets = self.controller.opponent.field
+            targets = self.controller.opponent.field.filter(
+                dormant=False, type=CardType.MINION
+            )
         if self.rush and not self.turns_in_play:
-            targets = self.controller.opponent.field
+            targets = self.controller.opponent.field.filter(
+                dormant=False, type=CardType.MINION
+            )
+        if (
+            self.additional_attacks_only_minion > 0
+            and self.max_attacks - self.additional_attacks_only_minion
+            <= self.num_attacks - self.num_attacks_only_minion
+        ):
+            targets = self.controller.opponent.field.filter(
+                dormant=False, type=CardType.MINION
+            )
         targets = targets.filter(dormant=False)
 
         taunts = []
@@ -900,7 +1109,7 @@ class Character(LiveEntity):
     def frozen(self):
         if self.cant_be_frozen:
             self._frozen = False
-        return self._frozen
+        return self._getattr("frozen", False)
 
     @frozen.setter
     def frozen(self, value):
@@ -932,11 +1141,12 @@ class Character(LiveEntity):
 
     @property
     def max_attacks(self):
+        additional = self.additional_attacks_only_minion + self.additional_attacks
         if self.mega_windfury:
-            return 4
+            return additional + 4
         if self.windfury:
-            return 2
-        return 1
+            return additional + 2
+        return additional + 1
 
     @property
     def exhausted(self):
@@ -958,8 +1168,18 @@ class Character(LiveEntity):
                 Race.BEAST,
                 Race.PIRATE,
                 Race.TOTEM,
+                Race.UNDEAD,
+                Race.QUILBOAR,
+                Race.NAGA,
             ]
-        return [self.race]
+        return list(
+            dict.fromkeys(
+                [
+                    self.race,
+                    *(race for race in self.data.races if race != self.data.race),
+                ]
+            )
+        )
 
     @property
     def should_exit_combat(self):
@@ -972,6 +1192,11 @@ class Character(LiveEntity):
         if not self.can_attack(target):
             raise InvalidAction("%r can't attack %r." % (self, target))
         self.game.attack(self, target)
+
+    def _set_zone(self, zone):
+        if self.zone == Zone.PLAY and zone != Zone.PLAY and zone != Zone.GRAVEYARD:
+            self.damage = 0
+        return super()._set_zone(zone)
 
     @property
     def health(self):
@@ -1012,9 +1237,9 @@ class Hero(Character):
         yield self
         if self.zone == Zone.PLAY:
             if self.controller.hero_power:
-                yield self.controller.hero_power
+                yield from self.controller.hero_power.entities
             if self.controller.weapon:
-                yield self.controller.weapon
+                yield from self.controller.weapon.entities
         yield from self.buffs
 
     @property
@@ -1044,6 +1269,13 @@ class Hero(Character):
         ret = super().has_overkill
         if self.controller.weapon and not self.controller.weapon.exhausted:
             return self.controller.weapon.has_overkill or ret
+        return ret
+
+    @property
+    def has_honorable_kill(self):
+        ret = super().has_honorable_kill
+        if self.controller.weapon and not self.controller.weapon.exhausted:
+            return self.controller.weapon.has_honorable_kill or ret
         return ret
 
     def _getattr(self, attr, i):
@@ -1078,27 +1310,7 @@ class Hero(Character):
     def play(self, target=None, index=None, choose=None):
         armor = self.armor
 
-        # Copy hero buff
-        for buff in self.controller.hero.buffs:
-            # Recreate the buff stack
-            new_buff = self.controller.card(buff.id)
-            new_buff.source = buff.source
-            attributes = [
-                "atk",
-                "max_health",
-                "_xatk",
-                "_xhealth",
-                "_xcost",
-                "store_card",
-            ]
-            for attribute in attributes:
-                if hasattr(buff, attribute):
-                    setattr(new_buff, attribute, getattr(buff, attribute))
-            new_buff.apply(self)
-            if buff in self.game.active_aura_buffs:
-                new_buff.tick = buff.tick
-                self.game.active_aura_buffs.append(new_buff)
-
+        copy_buffs(self.controller, self.controller.hero, self)
         self.damage = self.controller.hero.damage
         self.armor = self.controller.hero.armor
         super().play(target, index, choose)
@@ -1110,10 +1322,19 @@ class Minion(Character):
     charge = boolean_property("charge")
     has_inspire = boolean_property("has_inspire")
     spellpower = int_property("spellpower")
+    spellpower_arcane = int_property("spellpower_arcane")
+    spellpower_fire = int_property("spellpower_fire")
+    spellpower_frost = int_property("spellpower_frost")
+    spellpower_nature = int_property("spellpower_nature")
+    spellpower_holy = int_property("spellpower_holy")
+    spellpower_shadow = int_property("spellpower_shadow")
+    spellpower_fel = int_property("spellpower_fel")
+    spellpower_physical = int_property("spellpower_physical")
     has_magnetic = boolean_property("has_magnetic")
     mark_of_evil = boolean_property("mark_of_evil")
 
     silenceable_attributes = (
+        "extra_granted_deathrattles",
         "always_wins_brawls",
         "aura",
         "cant_attack",
@@ -1135,18 +1356,25 @@ class Minion(Character):
         "rush",
         "secret_deathrattle",
         "has_overkill",
+        "has_honorable_kill",
         "reborn",
+        "has_spellburst",
+        "has_frenzy",
     )
 
     def __init__(self, data):
         self.always_wins_brawls = False
+        self._needs_card_reset = False
         self.divine_shield = False
         self.enrage = False
         self.silenced = False
-        self._summon_index = None
         self.dormant = False
         self.dormant_turns = data.scripts.dormant_turns
         self.reborn = False
+        self.has_spellburst = False
+        self.has_frenzy = False
+        self.has_colossal = False
+        self.si_7 = False
         super().__init__(data)
 
     def dump(self):
@@ -1156,6 +1384,8 @@ class Minion(Character):
         data["silenced"] = self.silenced
         data["dormant"] = self.dormant
         data["reborn"] = self.reborn
+        data["has_spellburst"] = self.has_spellburst
+        data["has_frenzy"] = self.has_frenzy
         return data
 
     @property
@@ -1167,7 +1397,7 @@ class Minion(Character):
         assert self.zone is Zone.PLAY, self.zone
         ret = CardList()
         index = self.zone_position - 1
-        left = self.controller.field[:index].filter(dormant=False)
+        left = self.controller.field[:index].filter(dormant=False, type=CardType.MINION)
         if left:
             ret.append(left[-1])
         return ret
@@ -1177,7 +1407,9 @@ class Minion(Character):
         assert self.zone is Zone.PLAY, self.zone
         ret = CardList()
         index = self.zone_position - 1
-        right = self.controller.field[index + 1 :].filter(dormant=False)
+        right = self.controller.field[index + 1 :].filter(
+            dormant=False, type=CardType.MINION
+        )
         if right:
             ret.append(right[0])
         return ret
@@ -1204,7 +1436,7 @@ class Minion(Character):
 
     @property
     def events(self):
-        if self.dormant:
+        if self.dormant and self.zone == Zone.PLAY:
             return self.data.scripts.dormant_events
         return super().events
 
@@ -1220,6 +1452,12 @@ class Minion(Character):
 
     @property
     def update_scripts(self):
+        if self.dormant and not self.silenced:
+            # A permanent (a minion that is dormant for good, such as
+            # Dorothee of Yellow-Brick Brawl) keeps its aura, as its
+            # dormant_events keep its triggers.
+            yield from getattr(self.data.scripts, "dormant_update", ())
+            return
         yield from super().update_scripts
         if self.enraged:
             yield from self.data.scripts.enrage
@@ -1230,7 +1468,45 @@ class Minion(Character):
             return self.controller.field.index(self) + 1
         return super().zone_position
 
+    def _reset_card_state(self):
+        """Reset a former minion when it becomes a hand or deck card again."""
+        if not self.keep_buff:
+            self.clear_buffs()
+            self.additional_deathrattles = []
+        for attr in self.silenceable_attributes:
+            setattr(self, attr, False)
+        self.tags.update(
+            {
+                tag: value
+                for tag, value in self.data.tags.items()
+                if self.tags.map.get(tag) in self.silenceable_attributes
+            }
+        )
+        self.silenced = False
+        self._events = self.data.scripts.events[:]
+        self.damage = 0
+        self.predamage = 0
+        self.damaged_source = None
+        self.destroyed_source = None
+        self.turns_in_play = 0
+        self.turn_killed = -1
+        self.num_attacks = 0
+        self.num_attacks_only_minion = 0
+        self.additional_attacks = 0
+        self.additional_attacks_only_minion = 0
+        self.attack_target = None
+        self.damaged_this_turn = 0
+        self.damaged_on_opponent_turn = 0
+        self.healed_this_turn = 0
+        self.turn_played = -1
+        self.turn_drawn = -1
+        self.dormant = bool(self.data.tags.get(GameTag.DORMANT, False))
+        self.dormant_turns = self.data.scripts.dormant_turns
+
     def _set_zone(self, value):
+        if self.zone == value:
+            return
+
         if value == Zone.PLAY:
             if self._summon_index is not None:
                 self.controller.field.insert(self._summon_index, self)
@@ -1242,10 +1518,22 @@ class Minion(Character):
         if self.zone == Zone.PLAY:
             self.log("%r is removed from the field", self)
             self.controller.field.remove(self)
-            if self.damage:
-                self.damage = 0
-
+            self._needs_card_reset = True
+            if self.data.tags.get(GameTag.DORMANT, False):
+                self.dormant = True
+            if getattr(self.data.scripts, "dormant_turns"):
+                self.dormant_turns = getattr(self.data.scripts, "dormant_turns")
+        if value in (Zone.HAND, Zone.DECK) and (
+            self._needs_card_reset or self.zone == Zone.GRAVEYARD
+        ):
+            self._reset_card_state()
+            self._needs_card_reset = False
+        elif value == Zone.PLAY:
+            # Control changes also pass through SETASIDE, keeping board effects.
+            self._needs_card_reset = False
         super()._set_zone(value)
+        if self.zone == Zone.PLAY and self.has_colossal:
+            self.game.cheat_action(self, self.get_actions("colossal"))
 
     def _hit(self, amount):
         if self.divine_shield:
@@ -1281,10 +1569,12 @@ class Minion(Character):
 
 
 class Spell(PlayableCard):
+    spellpower = int_property("spellpower")
     spelltype = enums.SpellType.INVALID
     twinspell = boolean_property("twinspell")
 
     def __init__(self, data):
+        self.spell_school = SpellSchool.NONE
         self.immune_to_spellpower = False
         self.receives_double_spelldamage_bonus = False
         super().__init__(data)
@@ -1307,14 +1597,14 @@ class Spell(PlayableCard):
     def get_damage(self, amount, target):
         amount = super().get_damage(amount, target)
         if not self.immune_to_spellpower:
-            amount = self.controller.get_spell_damage(amount)
+            amount = self.controller.get_spell_damage(self, amount)
         if self.receives_double_spelldamage_bonus:
-            amount = self.controller.get_spell_damage(amount)
+            amount = self.controller.get_spell_damage(self, amount)
         return amount
 
     def get_heal(self, amount, target):
         if not self.immune_to_spellpower:
-            amount = self.controller.get_spell_heal(amount)
+            amount = self.controller.get_spell_heal(self, amount)
         return amount
 
     def _set_zone(self, value):
@@ -1352,8 +1642,14 @@ class Secret(Spell):
 
     @property
     def events(self):
+        if self.zone == Zone.SECRET and self.controller.cant_reveal_secrets:
+            return []
         ret = super().events
-        if self.zone == Zone.SECRET and not self.exhausted:
+        if (
+            self.zone == Zone.SECRET
+            and not self.exhausted
+            and not self.controller.cant_reveal_secrets
+        ):
             ret += self.data.scripts.secret
         return ret
 
@@ -1395,10 +1691,15 @@ class Quest(Spell):
         return super().dump_hidden()
 
     def is_summonable(self):
-        if len(self.controller.secrets) > 0 and self.controller.secrets[0].data.quest:
+        if self.controller.secrets.contains(self.id):
             return False
         if len(self.controller.secrets) >= self.game.MAX_SECRETS_ON_PLAY:
             return False
+        # Only one quest can be active at a time
+        if self.spelltype == enums.SpellType.QUEST:
+            for spell in self.controller.secrets:
+                if spell.spelltype == enums.SpellType.QUEST:
+                    return False
         return super().is_summonable()
 
     def _set_zone(self, value):
@@ -1418,14 +1719,19 @@ class Quest(Spell):
         return ret
 
 
-class SideQuest(Spell):
+class SideQuest(Quest):
     spelltype = enums.SpellType.SIDEQUEST
 
     @property
-    def zone_position(self):
+    def events(self):
+        ret = super().events
         if self.zone == Zone.SECRET:
-            return self.controller.secrets.index(self) + 1
-        return super().zone_position
+            ret += self.data.scripts.sidequest
+        return ret
+
+
+class Sigil(rules.SigilRules, Spell):
+    spelltype = enums.SpellType.SIGIL
 
     def dump_hidden(self):
         if self.zone == Zone.SECRET:
@@ -1433,8 +1739,6 @@ class SideQuest(Spell):
         return super().dump_hidden()
 
     def is_summonable(self):
-        if self.controller.secrets.contains(self.id):
-            return False
         if len(self.controller.secrets) >= self.game.MAX_SECRETS_ON_PLAY:
             return False
         return super().is_summonable()
@@ -1448,21 +1752,47 @@ class SideQuest(Spell):
             self.controller.secrets.append(self)
         super()._set_zone(value)
 
-    @property
-    def events(self):
-        ret = super().events
+
+class Objective(rules.ObjectiveRules, Spell):
+    spelltype = enums.SpellType.OBJECTIVE
+
+    def dump_hidden(self):
         if self.zone == Zone.SECRET:
-            ret += self.data.scripts.sidequest
-        return ret
+            return self.dump()
+        return super().dump_hidden()
+
+    def is_summonable(self):
+        if len(self.controller.secrets) >= self.game.MAX_SECRETS_ON_PLAY:
+            return False
+        return super().is_summonable()
+
+    def _set_zone(self, value):
+        if value == Zone.PLAY:
+            value = Zone.SECRET
+        if self.zone == Zone.SECRET:
+            self.controller.secrets.remove(self)
+        if value == Zone.SECRET:
+            self.controller.secrets.append(self)
+        super()._set_zone(value)
 
 
 class Enchantment(BaseCard):
     atk = int_property("atk")
     cost = int_property("cost")
     has_deathrattle = boolean_property("has_deathrattle")
+    incoming_damage_adjustment = int_property("incoming_damage_adjustment")
     incoming_damage_multiplier = int_property("incoming_damage_multiplier")
+    incoming_damage_multiplier_from_spell = int_property("incoming_damage_multiplier")
     max_health = int_property("max_health")
     spellpower = int_property("spellpower")
+    spellpower_arcane = int_property("spellpower_arcane")
+    spellpower_fire = int_property("spellpower_fire")
+    spellpower_frost = int_property("spellpower_frost")
+    spellpower_nature = int_property("spellpower_nature")
+    spellpower_holy = int_property("spellpower_holy")
+    spellpower_shadow = int_property("spellpower_shadow")
+    spellpower_fel = int_property("spellpower_fel")
+    spellpower_physical = int_property("spellpower_physical")
     min_health = int_property("min_health")
 
     buffs = []
@@ -1471,6 +1801,7 @@ class Enchantment(BaseCard):
     def __init__(self, data):
         self.one_turn_effect = False
         self.additional_deathrattles = []
+        self.store_card = []
         super().__init__(data)
 
     @property
@@ -1549,8 +1880,7 @@ class Weapon(rules.WeaponRules, LiveEntity):
 
     @property
     def max_durability(self):
-        ret = self._max_durability
-        ret += self._getattr("max_health", 0)
+        ret = self._getattr("max_health", self._max_durability)
         return max(0, ret)
 
     @max_durability.setter
@@ -1582,6 +1912,7 @@ class HeroPower(PlayableCard):
     def __init__(self, data):
         self.activations_this_turn = 0
         self.additional_activations_this_turn = 0
+        self.activations_this_game = 0
         self._upgraded_hero_power = None
         super().__init__(data)
 
@@ -1591,10 +1922,23 @@ class HeroPower(PlayableCard):
         return data
 
     @property
+    def unlimited_activations(self):
+        # An aura that sets HEROPOWER_ADDITIONAL_ACTIVATIONS to -1 (Coldarra
+        # Drake) allows any number of uses, whatever else adds uses (Garrison
+        # Commander). int_property clamps the sum to 0: each aura is read.
+        for slot in self.slots:
+            value = getattr(slot, "additional_activations", 0)
+            if callable(value):
+                value = value(self, 0)
+            if value == -1:
+                return True
+        return self._getattr("additional_activations", 0) == -1
+
+    @property
     def exhausted(self):
         if self.heropower_disabled:
             return True
-        if self.additional_activations == -1:
+        if self.unlimited_activations:
             return False
         return self.activations_this_turn >= (
             1 + self.additional_activations + self.additional_activations_this_turn
@@ -1626,6 +1970,7 @@ class HeroPower(PlayableCard):
             if self.controller.hero_power:
                 self.controller.hero_power.destroy()
             self.controller.hero_power = self
+            self.activations_this_turn = 0
             # Create the "Choose One" subcards
             del self.choose_cards[:]
             for id in self.data.choose_cards:
@@ -1643,11 +1988,11 @@ class HeroPower(PlayableCard):
 
     def get_damage(self, amount, target):
         amount = super().get_damage(amount, target)
-        return self.controller.get_heropower_damage(amount)
+        return self.controller.get_heropower_damage(self, amount)
 
     def get_heal(self, amount, target):
         amount = super().get_heal(amount, target)
-        return self.controller.get_heropower_heal(amount)
+        return self.controller.get_heropower_heal(self, amount)
 
     def use(self, target=None, choose=None):
         if choose:
@@ -1703,3 +2048,70 @@ class HeroPower(PlayableCard):
         if self.passive_hero_power:
             return False
         return super().is_playable()
+
+
+class Location(PlayableCard):
+    health_attribute = "durability"
+
+    def __init__(self, data):
+        self.durability = 0
+        self.cooldown = 0
+        super().__init__(data)
+        self.durability = data.tags.get(GameTag.HEALTH, 0)
+
+    @property
+    def exhausted(self):
+        return self.cooldown > 0
+
+    @property
+    def requirements(self):
+        if self.zone == Zone.PLAY:
+            return self._requirements
+        return {}
+
+    @requirements.setter
+    def requirements(self, value):
+        self._requirements = value
+
+    def is_summonable(self):
+        summonable = super().is_summonable()
+        if len(self.controller.field) >= self.game.MAX_MINIONS_ON_FIELD:
+            return False
+        return summonable
+
+    def is_usable(self):
+        if (
+            self.zone != Zone.PLAY
+            or self.exhausted
+            or not self.controller.current_player
+            or self.controller.choice
+        ):
+            return False
+        return not self.requires_target() or bool(self.play_targets)
+
+    def _set_zone(self, value):
+        if self.zone == value:
+            return
+        if value == Zone.PLAY:
+            if self._summon_index is not None:
+                self.controller.field.insert(self._summon_index, self)
+            else:
+                self.controller.field.append(self)
+        if self.zone == Zone.PLAY:
+            self.log("%r is removed from the field", self)
+            self.controller.field.remove(self)
+        super()._set_zone(value)
+
+    def activate(self, target=None):
+        if not self.is_usable():
+            raise InvalidAction("%r can't be used." % self)
+        if self.requires_target() and target not in self.play_targets:
+            raise InvalidAction("%r is not a valid target for %r." % (target, self))
+        return self.game.queue_actions(
+            self.controller, [actions.ActivateLocation(self, target)]
+        )
+
+    def use(self, target=None):
+        if not self.is_usable():
+            raise InvalidAction("%r can't be used." % (self))
+        return self.activate(target)

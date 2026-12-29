@@ -1,6 +1,5 @@
 from ..utils import *
 
-
 ##
 # Minions
 
@@ -26,7 +25,7 @@ class FP1_003:
 class FP1_004:
     """Mad Scientist"""
 
-    deathrattle = Summon(CONTROLLER, RANDOM(FRIENDLY_DECK + SECRET))
+    deathrattle = Summon(CONTROLLER, RANDOM(FRIENDLY_DECK + SECRET + IS_SUMMONABLE))
 
 
 class FP1_005:
@@ -47,7 +46,7 @@ class FP1_007:
 class FP1_009:
     """Deathlord"""
 
-    deathrattle = Summon(OPPONENT, RANDOM(ENEMY_DECK + MINION))
+    deathrattle = SummonRightOf(OPPONENT, RANDOM(ENEMY_DECK + MINION), None)
 
 
 class FP1_011:
@@ -131,7 +130,7 @@ class FP1_028:
     events = Summon(CONTROLLER, MINION + DEATHRATTLE).on(Buff(SELF, "FP1_028e"))
 
 
-FP1_028e = buff(atk=1)
+FP1_028e = buff(+1, +1)
 
 
 class FP1_029:
@@ -177,7 +176,7 @@ class FP1_025:
     """Reincarnate"""
 
     requirements = {PlayReq.REQ_MINION_TARGET: 0, PlayReq.REQ_TARGET_TO_PLAY: 0}
-    play = Destroy(TARGET), Deaths(), Summon(CONTROLLER, Copy(TARGET))
+    play = Destroy(TARGET), Deaths(), Summon(TARGET_PLAYER, Copy(TARGET))
 
 
 ##

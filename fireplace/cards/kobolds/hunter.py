@@ -1,6 +1,5 @@
 from ..utils import *
 
-
 ##
 # Minions
 
@@ -48,7 +47,7 @@ class LOOT_079:
 
     # <b>Secret:</b> When an enemy attacks your hero, summon a 3-Cost minion as the new
     # target.
-    secret = Attack(ENEMY_MINIONS, FRIENDLY_HERO).on(
+    secret = Attack(ENEMY_CHARACTERS, FRIENDLY_HERO).on(
         Reveal(SELF),
         Retarget(Attack.ATTACKER, Summon(CONTROLLER, RandomMinion(cost=3))),
     )
@@ -105,7 +104,7 @@ class LOOT_522:
     """Crushing Walls"""
 
     # Destroy your opponent's left and right-most minions.
-    play = Destroy(ENEMY_MINIONS + (LEFTMOST_FIELD | RIGTHMOST_FIELD))
+    play = Destroy(OUTERMOST(ENEMY_MINIONS))
 
 
 ##

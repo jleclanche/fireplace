@@ -1,6 +1,5 @@
 from ..utils import *
 
-
 ##
 # Minions
 
@@ -12,15 +11,15 @@ class DRG_096:
     # <b>Legendary</b> minion.
     class Hand:
         events = OWN_TURN_BEGIN.on(
-            Morph(SELF, RandomLegendaryMinion()).then(Buff(Morph.CARD, "DRG_096e"))
+            Morph(SELF, RandomLegendaryMinion()).then(
+                MultiBuff(Morph.CARD, ["DRG_096e", "DRG_096e2"])
+            )
         )
 
 
 class DRG_096e:
     class Hand:
-        events = OWN_TURN_BEGIN.on(
-            Morph(OWNER, RandomLegendaryMinion()).then(Buff(Morph.CARD, "DRG_096e"))
-        )
+        events = OWN_TURN_BEGIN.on(Morph(OWNER, RandomLegendaryMinion()))
 
     events = REMOVED_IN_PLAY
 
@@ -91,7 +90,7 @@ class DRG_217:
     ) | (Summon(CONTROLLER, "DRG_217t") * 2)
 
 
-DRG_217e = buff(+2, +2)
+DRG_217e = buff(+3, +3)
 
 
 class DRG_219:
@@ -124,7 +123,7 @@ class DRG_620(GalakrondUtils):
     # [x]<b>Battlecry:</b> Summon two 2/2 Storms with <b>Rush</b>. <i>(@)</i>
     progress_total = 2
     play = Summon(CONTROLLER, "DRG_620t4") * 2
-    reward = Find(SELF + FRIENDLY_HERO) | Morph(SELF, "DRG_620t2")
+    reward = Morph(SELF, "DRG_620t2")
 
 
 class DRG_620t2(GalakrondUtils):
@@ -133,7 +132,7 @@ class DRG_620t2(GalakrondUtils):
     # [x]<b>Battlecry:</b> Summon two 4/4 Storms with <b>Rush</b>. <i>(@)</i>
     progress_total = 2
     play = Summon(CONTROLLER, "DRG_620t5") * 2
-    reward = Find(SELF + FRIENDLY_HERO) | Morph(SELF, "DRG_620t3")
+    reward = Morph(SELF, "DRG_620t3")
 
 
 class DRG_620t3:

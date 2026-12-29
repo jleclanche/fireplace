@@ -1,6 +1,5 @@
 from ..utils import *
 
-
 ##
 # Minions
 
@@ -73,6 +72,12 @@ class EX1_319:
 
 
 class EX1_323:
+    """Lord Jaraxxus"""
+
+    play = Summon(CONTROLLER, "EX1_323w")
+
+
+class VAN_EX1_323:
     """Lord Jaraxxus"""
 
     play = (

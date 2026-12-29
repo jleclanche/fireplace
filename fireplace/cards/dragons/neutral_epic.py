@@ -1,6 +1,5 @@
 from ..utils import *
 
-
 ##
 # Minions
 
@@ -18,7 +17,7 @@ class DRG_072:
 
     # <b>Battlecry:</b> If you're holding a Dragon, summon 2 random Murlocs.
     powered_up = HOLDING_DRAGON
-    play = powered_up & Summon(CONTROLLER, RandomMurloc()) * 2
+    play = powered_up & SummonBothSides(CONTROLLER, RandomMurloc()) * 2
 
 
 class DRG_082:
@@ -59,7 +58,9 @@ class DRG_088:
     """Dread Raven"""
 
     # Has +3 Attack for each other Dread Raven you_control.
-    update = Find(FRIENDLY_MINIONS + ID("DRG_088")) & Refresh(SELF, {GameTag.ATK: 3})
+    update = Refresh(
+        SELF, {GameTag.ATK: Count(FRIENDLY_MINIONS + ID("DRG_088") - SELF) * 3}
+    )
 
 
 class DRG_092:
@@ -95,4 +96,4 @@ class DRG_403:
 
 class DRG_403e:
     update = Refresh(ENEMY_HERO_POWER, {GameTag.COST: SET(3)})
-    events = Activate(None, OWNER).on(Destroy(SELF))
+    events = Activate(OWNER).on(Destroy(SELF))
